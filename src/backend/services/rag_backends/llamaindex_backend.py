@@ -272,7 +272,9 @@ class _ConfiguredRuntimeLLM(CustomLLM):
 
 
 class LlamaIndexRAGService(RAGService):
-    def __init__(self, persistence_dir: str = "./data/rag_storage"):
+    def __init__(self, persistence_dir: str | None = None):
+        if persistence_dir is None:
+            persistence_dir = os.environ.get("VON_RAG_STORAGE_DIR") or "./data/rag_storage"
         self.persistence_dir = persistence_dir
 
         # Cache of namespace -> index instance

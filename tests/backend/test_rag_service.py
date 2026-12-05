@@ -222,6 +222,27 @@ def test_get_rag_service_llamaindex(mock_llamaindex):
     assert type(service).__name__ == "LlamaIndexRAGService"
 
 
+def test_rag_storage_survives_release_directory_changes(monkeypatch, tmp_path):
+    from src.backend.services.rag_backends.llamaindex_backend import LlamaIndexRAGService
+
+    monkeypatch.setattr(LlamaIndexRAGService, "_refresh_runtime_configuration", lambda self: None)
+    root = tmp_path / "persistent" / "rag"
+    monkeypatch.setenv("VON_RAG_STORAGE_DIR", str(root))
+    for name in ("release_a", "release_b"):
+        release = tmp_path / name
+        release.mkdir()
+        monkeypatch.chdir(release)
+        assert LlamaIndexRAGService().persistence_dir == str(root)
+        assert root.is_dir()
+        assert not (release / "data").exists()
+
+    explicit = tmp_path / "explicit"
+    assert LlamaIndexRAGService(str(explicit)).persistence_dir == str(explicit)
+    monkeypatch.delenv("VON_RAG_STORAGE_DIR")
+    assert LlamaIndexRAGService().persistence_dir == "./data/rag_storage"
+    assert (release / "data" / "rag_storage").is_dir()
+
+
 def test_upsert_documents(mock_llamaindex, monkeypatch, workspace_tmp_path):
     _configure_rag_runtime_settings(monkeypatch)
     from src.backend.services.rag_backends.llamaindex_backend import (

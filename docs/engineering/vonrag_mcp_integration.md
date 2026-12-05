@@ -30,3 +30,26 @@ It still fails closed if neither `namespace` nor `VON_DEFAULT_NAMESPACE` is set.
 ## Notes
 
 - These tools reuse the authoritative internal handlers in `src/backend/integrations/internal_mcp/catalogue.py`, so provenance stamping and collection semantics stay consistent across internal and external tool surfaces.
+
+
+## Index storage for service deployments
+
+Set `VON_RAG_STORAGE_DIR` to an absolute, persistent directory writable by
+the service account. Use the same setting for web processes and index workers
+serving the same deployment. This directory holds the workflow capability
+index and the other RAG namespaces. Give each deployment its own directory.
+
+For example, a systemd service can use the following settings. The service
+manager creates the private state directory for the configured service user.
+
+```ini
+[Service]
+StateDirectory=von-apostrophe
+StateDirectoryMode=0700
+Environment=VON_RAG_STORAGE_DIR=/var/lib/von-apostrophe/rag_storage
+```
+
+Without the setting, existing installations continue to use
+`./data/rag_storage`. When moving an existing installation, quiesce its index
+writers and copy its existing index into the destination before switching.
+Verify workflow discovery with a representative query after startup.
