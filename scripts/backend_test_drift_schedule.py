@@ -132,7 +132,9 @@ def main() -> int:
     if ran:
         try:
             report = json.loads(report_path.read_text())
-        except (OSError, ValueError):
+            if not isinstance(report, dict):
+                raise TypeError("Invalid suite report")
+        except (OSError, ValueError, TypeError):
             report = {
                 "status": "run_broken",
                 "output_tail": "The suite did not produce a readable report. Inspect the run logs.",
@@ -151,21 +153,24 @@ def main() -> int:
     if ran and not complete(report):
         state.pop("tested_sha", None)
     state["schema_version"] = "backend_drift_schedule.v1"
-    summary = (
-        f"{'Executed' if ran else 'Reused'} full-suite evidence: {current_url if ran else state.get('report_run_url', current_url)}\n"
-        f"Notification: {kind or 'unchanged; suppressed'}\n"
-    )
+    if complete(report):
+        source = current_url if ran else state.get("report_run_url", current_url)
+        summary = f"{'Executed' if ran else 'Reused'} full-suite evidence: {source}\n"
+        failures = report.get("new_failures", [])
+        detail = (
+            f"Failures outside the accepted backlog: {len(failures)}\n"
+            + "\n".join(failures)
+        )
+    else:
+        summary = f"INCOMPLETE backend suite. Failure count unknown. {current_url}\n"
+        detail = str(report.get("output_tail") or "Inspect the job logs.")
+        progress = directory / "backend-drift-progress.txt"
+        if progress.is_file():
+            detail += "\n" + progress.read_text()[-500:]
+    summary += f"Notification: {kind or 'unchanged; suppressed'}\n"
     if kind:
         body = directory / "drift-notification.txt"
-        body.write_text(
-            summary
-            + "\nFailures outside the accepted backlog: "
-            + str(len(report.get("new_failures", [])))
-            + "\n"
-            + "\n".join(report.get("new_failures", []))
-            + "\n\n"
-            + report.get("output_tail", "")
-        )
+        body.write_text(summary + "\n" + detail)
         receipt = directory / "drift-notification-sent"
         receipt.unlink(missing_ok=True)
         env = dict(os.environ, NIGHTLY_NOTIFICATION_RECEIPT=str(receipt))

@@ -38,9 +38,8 @@ jobs:
       actions: read
 
     env:
-      # No database is provisioned. The default 5000ms Mongo timeouts are kept
-      # deliberately: measured at 200ms the same tests ran slower, apparently
-      # because faster driver failures trigger more application-level retries.
+      # Simulate the same unavailable database at the CI endpoint, without
+      # paying for a real server selection and fallback on every access.
       MONGO_URI: "mongodb://127.0.0.1:1/ci"
       MONGO_DNS_FALLBACK_URI: "mongodb://127.0.0.1:1/ci"
       MONGO_ALLOW_LOCAL_FALLBACK: "0"
@@ -96,6 +95,8 @@ jobs:
         if: ${{ !inputs.test_notification && (inputs.pytest_path != '' || steps.plan.outputs.run_suite == 'true') }}
         id: drift
         env:
+          BACKEND_DRIFT_OFFLINE: "1"
+          BACKEND_DRIFT_PROGRESS: /tmp/backend-drift-progress.txt
           BACKEND_TEST_PATH: ${{ inputs.pytest_path }}
         run: |
           set +e

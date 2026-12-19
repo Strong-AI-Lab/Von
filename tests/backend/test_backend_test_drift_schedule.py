@@ -192,3 +192,36 @@ def test_broken_manual_rerun_invalidates_previous_skip_evidence(monkeypatch, tmp
     assert mod.main() == 0
     saved = json.loads((tmp_path / mod.STATE_FILE).read_text())
     assert should_run("schedule", "abc", saved)
+
+
+def test_interrupted_run_reports_unknown_and_preserves_last_complete_evidence(
+    monkeypatch, tmp_path
+):
+    import json
+
+    from scripts import backend_test_drift_schedule as mod
+
+    old = report("known")
+    state = tmp_path / mod.STATE_FILE
+    state.write_text(json.dumps({"report": old, "tested_sha": "old"}))
+    monkeypatch.setattr(
+        mod.sys, "argv", ["schedule", "finish", "--directory", str(tmp_path)]
+    )
+    for key, value in {
+        "GITHUB_REPOSITORY": "example/repo",
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_SHA": "new",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "RAN_SUITE": "true",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **kw: None)
+    (tmp_path / "backend-drift-progress.txt").write_text("test_example")
+    assert mod.main() == 0
+    message = (tmp_path / "drift-notification.txt").read_text()
+    assert (
+        "INCOMPLETE" in message and "unknown" in message and "test_example" in message
+    )
+    assert "backlog: 0" not in message
+    saved = json.loads(state.read_text())
+    assert saved["report"] == old and should_run("schedule", "new", saved)
