@@ -240,6 +240,11 @@ def main() -> int:
                 sys.executable,
                 "-m",
                 "pytest",
+                *(
+                    ["-p", "scripts.backend_drift_offline"]
+                    if os.environ.get("BACKEND_DRIFT_OFFLINE") == "1"
+                    else []
+                ),
                 *paths,
                 "-m",
                 parsed.marker,
@@ -261,7 +266,7 @@ def main() -> int:
         output = result.stdout + result.stderr
         observed = observed_failures(output)
         diagnostics = junit_failure_diagnostics(junit_path, observed=observed)
-    print(output.strip().splitlines()[-1] if output.strip() else "(no pytest output)")
+    print("\n".join(output.strip().splitlines()[-2:]) or "(no pytest output)")
 
     if result.returncode not in (0, 1):
         # Exit codes other than "all passed" and "tests failed" mean the run
@@ -280,8 +285,8 @@ def main() -> int:
                 "paths": paths,
                 "recorded_backlog_count": len(known),
                 "observed_failure_count": len(observed),
-                "new_failure_count": 0,
-                "now_passing_count": 0,
+                "new_failure_count": None,
+                "now_passing_count": None,
                 "observed_failures": sorted(observed),
                 "new_failures": [],
                 "now_passing": [],

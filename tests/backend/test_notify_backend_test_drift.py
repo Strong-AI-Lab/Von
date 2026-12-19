@@ -40,3 +40,31 @@ def test_failure_notification_does_not_claim_a_failed_artifact_upload(
     message = build_message("broken", "collection failed")
 
     assert "Actions artifact" not in message.get_content()
+
+
+@pytest.mark.parametrize(
+    "status", ["changed", "reminder", "new_failures", "broken", "test", "recovered"]
+)
+def test_single_envelope_recipient(monkeypatch, status):
+    from unittest.mock import MagicMock
+
+    from scripts import notify_backend_test_drift as notify
+
+    for key, value in {
+        "NIGHTLY_SMTP_USERNAME": "sender@example.test",
+        "NIGHTLY_SMTP_APP_PASSWORD": "fixture",
+        "NIGHTLY_NOTIFY_TO": "other@example.test",
+        "NIGHTLY_NOTIFY_CC": "another@example.test",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("NIGHTLY_NOTIFICATION_RECEIPT", raising=False)
+    monkeypatch.setattr(notify.sys, "argv", ["notify", status])
+    smtp = MagicMock()
+    monkeypatch.setattr(notify.smtplib, "SMTP", smtp)
+    assert notify.main() == 0
+    send = smtp.return_value.__enter__.return_value.send_message
+    send.assert_called_once()
+    message = send.call_args.args[0]
+    assert message.get_all("To") == [notify.DEFAULT_RECIPIENT]
+    assert not message.get_all("Cc") and not message.get_all("Bcc")
+    assert send.call_args.kwargs["to_addrs"] == [notify.DEFAULT_RECIPIENT]

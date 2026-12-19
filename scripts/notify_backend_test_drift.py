@@ -19,8 +19,6 @@ behind a notification problem:
     NIGHTLY_SMTP_APP_PASSWORD   app password, not the account password
     NIGHTLY_SMTP_HOST           default smtp.gmail.com
     NIGHTLY_SMTP_PORT           default 587, STARTTLS
-    NIGHTLY_NOTIFY_TO           default zhanvonwitbrock@gmail.com
-    NIGHTLY_NOTIFY_CC           default witbrock@gmail.com
 """
 
 from __future__ import annotations
@@ -33,17 +31,12 @@ from email.message import EmailMessage
 from pathlib import Path
 
 DEFAULT_RECIPIENT = "zhanvonwitbrock@gmail.com"
-# Copied while the notification path is new and its reliability unproven.
-DEFAULT_CC = "witbrock@gmail.com"
 DEFAULT_HOST = "smtp.gmail.com"
 DEFAULT_PORT = 587
 
 
 def build_message(status: str, body: str) -> EmailMessage:
     sender = os.environ["NIGHTLY_SMTP_USERNAME"]
-    recipient = os.environ.get("NIGHTLY_NOTIFY_TO", DEFAULT_RECIPIENT)
-    cc = os.environ.get("NIGHTLY_NOTIFY_CC", DEFAULT_CC)
-
     repo = os.environ.get("GITHUB_REPOSITORY", "Von")
     run_id = os.environ.get("GITHUB_RUN_ID")
     run_url = (
@@ -71,9 +64,7 @@ def build_message(status: str, body: str) -> EmailMessage:
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = sender
-    message["To"] = recipient
-    if cc and cc != recipient:
-        message["Cc"] = cc
+    message["To"] = DEFAULT_RECIPIENT
     artifact_note = (
         f"Complete delta and diagnostics: Actions artifact {evidence_artifact}\n\n"
         if evidence_artifact
@@ -118,16 +109,15 @@ def main() -> int:
         with smtplib.SMTP(host, port, timeout=30) as smtp:
             smtp.starttls(context=ssl.create_default_context())
             smtp.login(username, password)
-            smtp.send_message(message)
+            smtp.send_message(message, to_addrs=[DEFAULT_RECIPIENT])
     except Exception as exc:  # noqa: BLE001 - notification failure is non-fatal
         # Report the class of failure, never the credentials.
-        print(f"notification failed ({type(exc).__name__}): {exc}")
+        print(f"notification failed ({type(exc).__name__})")
         return 1
 
-    recipients = message["To"] + (f", cc {message['Cc']}" if message["Cc"] else "")
     if receipt := os.environ.get("NIGHTLY_NOTIFICATION_RECEIPT"):
         Path(receipt).write_text("sent\n", encoding="utf-8")
-    print(f"notified {recipients}")
+    print("Notified the configured backend report recipient.")
     return 0
 
 
