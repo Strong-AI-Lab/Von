@@ -1,6 +1,6 @@
 name: Scheduled Backend Tests
 
-# Full cost_normal regression reporting, twice weekly and on demand.
+# Full cost_normal regression reporting, weekly and on demand.
 # Completed evidence is reused for unchanged scheduled commits. Notification
 # state is separate from ci/known_test_failures.txt: failures are never accepted
 # merely to silence an email. State loss safely causes another full run.
@@ -8,8 +8,8 @@ name: Scheduled Backend Tests
 
 on:
   schedule:
-    # Monday and Thursday. Manual dispatch remains available after repairs.
-    - cron: "0 15 * * 1,4"
+    # Every Monday at 15:00 UTC. Manual dispatch remains available after repairs.
+    - cron: "0 15 * * 1"
   workflow_dispatch:
     inputs:
       test_notification:
