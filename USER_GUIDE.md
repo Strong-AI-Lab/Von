@@ -138,6 +138,18 @@ you can link a private PDF. Unlinking it leaves the original upload intact.
 If a form expires after you switch accounts, reopen the library under the
 intended account before editing.
 
+#### Sharing a citation through chat
+
+When the optional research chat profile is available, ask in an unshared
+personal conversation to save a paper by identifier or to preview its
+citation for a named group. Open the review link, check the citation and
+destination, then confirm. The preview expires after 15 minutes. Sharing
+creates a citation in that group. It excludes your PDF and notes. A group
+receipt confirms local storage only. A peer may receive it later.
+
+A private conversation can also retrieve a saved note. Treat any resulting
+answer as part of that conversation when deciding whether to share it later.
+
 ### 2.2 Explore the Vontology
 
 > **Note**: Von **automatically creates a root "Thing" concept** when you first start with an empty database. This follows OWL (Web Ontology Language) conventions where "Thing" serves as the universal root of all ontologies.

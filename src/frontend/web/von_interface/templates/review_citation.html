@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review citation · My papers</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/privatePapers.css') }}">
+  <script defer src="{{ url_for('static', filename='js/privatePapers.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/shareCitation.js') }}"></script>
+</head>
+<body>
+  <section id="library-check">
+    <p role="status">Checking your session…</p>
+    <button hidden>Retry</button>
+  </section>
+  <main hidden>
+    <h1>Share a citation with {{ group }}?</h1>
+    <p>Group <code>{{ target }}</code></p>
+    <p>Members and authorised subscribers can read this copy with your attribution.
+       Your note, PDF and private library entry stay private. The original stays in My Papers.</p>
+    <article>
+    <dl>
+    {% for field, value in citation.items() %}
+      <dt>{{ field }}</dt>
+      <dd>{{ value if value is string else value|tojson }}</dd>
+    {% endfor %}
+    </dl>
+    </article>
+    <form method="post" data-target="{{ target }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit">Share citation with {{ group }}</button>
+    </form>
+    <p role="status" id="result"></p>
+    <a href="/von/papers">Back to My Papers</a>
+  </main>
+</body>
+</html>

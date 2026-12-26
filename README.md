@@ -301,3 +301,14 @@ See [`LICENSE`](LICENSE) for the repository's licence terms.
 Von was initiated by the Strong AI Lab at the University of Auckland and is
 developed with contributions from researchers and engineers working on useful,
 inspectable, and increasingly dependable AI assistance.
+
+### Optional research chat
+
+With the general tool gateway disabled, a site operator can enable the
+limited research profile using `VON_RESEARCH_CHAT_ENABLE=1`. It is off
+by default. It requires an authenticated account, a fresh sign-in for the
+library and an owned, unshared conversation. In personal context the tools
+save or retrieve a reference and prepare a citation for explicit review.
+In organisation context the profile only looks up received knowledge
+within the current membership. The selected model may receive the results
+of the tools it uses. Enabling this profile does not start replication.

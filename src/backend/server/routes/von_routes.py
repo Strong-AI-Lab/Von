@@ -14035,9 +14035,28 @@ def _generate_impl():  # pyright: ignore[reportGeneralTypeIssues]
                     )
             return steering_items
 
+        research = None
+        if (
+            os.environ.get("VON_RESEARCH_CHAT_ENABLE") == "1"
+            and gateway is not None
+            and not gateway.enabled
+            and not shared_invite
+        ):
+            from ...services.research_chat import research_gateway
+
+            research = research_gateway(
+                gateway=gateway,
+                actor=user_concept_id,
+                owner=history_user_id,
+                organisation=org_concept_id,
+                sid=session_id,
+                namespace=history_namespace,
+            )
+
         adaptive_turn_result = execute_adaptive_turn(
             steering_reader=_take_steering,
-            gateway=gateway,
+            gateway=research or gateway,
+            allow_represented_workflow_discovery=research is None,
             prompt=prompt_text,
             context=adaptive_input_context,
             llm_client=llm_client,

@@ -379,6 +379,7 @@ def store_text_assertion(
     organisation_concept_id: Any = None,
     namespace: Any = None,
     turn_id: Any = None,
+    allow_reassertion: bool = True,
     canonical_publication: bool = False,
 ) -> dict[str, Any]:
     """Store one exact natural-language assertion before semantic analysis.
@@ -488,6 +489,8 @@ def store_text_assertion(
         )
     reactivated = None
     if persisted.get("status") == "retracted":
+        if not allow_reassertion:
+            raise PermissionError("An old request cannot restore a withdrawn assertion")
         current_revision = int(persisted.get("assertion_revision") or 1)
         rag_index = persisted.get("rag_index")
         rag_index = rag_index if isinstance(rag_index, Mapping) else {}
