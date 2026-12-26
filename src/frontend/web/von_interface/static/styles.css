@@ -3310,6 +3310,14 @@ button.unified-search-conversation-main {
     margin-right: 2px;
 }
 
+.private-papers-link {
+    flex: 0 0 auto;
+    align-self: center;
+    color: var(--von-tab-text-colour);
+    padding: 8px 12px;
+    text-underline-offset: 3px;
+}
+
 /* Base tab button styles (moved from template) */
 .tab-button {
     padding: var(--von-tab-spacing-sm) calc(var(--von-tab-spacing-sm) + 7px);

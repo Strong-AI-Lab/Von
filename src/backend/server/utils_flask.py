@@ -2613,6 +2613,9 @@ def _register_default_blueprints(app: Flask) -> None:
     app.register_blueprint(von_bp, url_prefix="/von")
     app.register_blueprint(vontology_bp, url_prefix="/vontology/api/vontology")
     app.register_blueprint(concept_bp, url_prefix="/api/concepts")
+    from .routes.private_paper_routes import private_papers_bp
+
+    app.register_blueprint(private_papers_bp)
     app.register_blueprint(settings_bp, url_prefix="/api/settings")
     app.register_blueprint(elicitation_bp, url_prefix="/api/elicitation")
     app.register_blueprint(annotations_bp, url_prefix="/api/annotations")

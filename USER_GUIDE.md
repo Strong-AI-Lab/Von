@@ -124,6 +124,20 @@ This quick walkthrough will introduce you to Von's core features through hands-o
 
 **Open your browser** to `http://localhost:5001`
 
+### Keeping a personal reading list
+
+After signing in, choose **My papers** to open your library in a separate tab.
+Paste a DOI, arXiv identifier, PMID or corresponding link. For other sources,
+choose citation text. You can add a private note, search the list and export
+references in CSL JSON. The export omits your notes and files. Selecting the
+Crossref option sends the DOI to Crossref for citation details.
+
+Your library follows your account across workspaces. Saving a paper does
+not publish a claim to an organisation. On sites with uploads configured,
+you can link a private PDF. Unlinking it leaves the original upload intact.
+If a form expires after you switch accounts, reopen the library under the
+intended account before editing.
+
 ### 2.2 Explore the Vontology
 
 > **Note**: Von **automatically creates a root "Thing" concept** when you first start with an empty database. This follows OWL (Web Ontology Language) conventions where "Thing" serves as the universal root of all ontologies.
