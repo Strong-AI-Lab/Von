@@ -85,11 +85,13 @@ def decode_opaque_cursor(*, cursor: str, purpose: str) -> dict[str, Any]:
         encoded_payload, encoded_signature = token.split(".", 1)
     except ValueError as exc:
         raise OpaqueCursorError("cursor format is invalid") from exc
+    if not token.isascii():
+        raise OpaqueCursorError("cursor encoding is invalid")
     expected = hmac.new(
         _binding_secret_bytes(), encoded_payload.encode("ascii"), hashlib.sha256
     ).digest()
-    supplied = _b64decode(encoded_signature)
-    if not hmac.compare_digest(expected, supplied):
+    # Accept only the exact unpadded URL-safe form emitted by the encoder.
+    if not hmac.compare_digest(_b64encode(expected), encoded_signature):
         raise OpaqueCursorError("cursor signature is invalid")
     try:
         envelope = json.loads(_b64decode(encoded_payload).decode("utf-8"))

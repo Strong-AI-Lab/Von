@@ -258,4 +258,98 @@ describe('unified global conversation and concept search', () => {
         expect(vontology.__test_getUnifiedSearchState().recoveryCountConfirmedZero).toBe(true);
         expect(document.getElementById('conversationRecoveryButton').hidden).toBe(true);
     });
+
+    test('switching workspace clears the current page and ignores late search and count replies', async () => {
+        installSearchDom({ recovery: true });
+        const delayed = [];
+        let switching = false;
+        let selectedTitle = 'Personal draft';
+        global.fetch.mockImplementation(url => {
+            if (url.includes('/api/messages/catalogue')) return Promise.resolve(jsonResponse({ conversations: [] }));
+            if (url.includes('/api/tasks/search')) return Promise.resolve(jsonResponse({ tasks: [] }));
+            if (url.includes('/vontology/api/vontology/search')) return Promise.resolve(jsonResponse({ results: [] }));
+            const params = new URL(url, 'https://example.test').searchParams;
+            if (params.get('q') === 'late' || (params.get('q') === '*' && switching)) {
+                return new Promise(resolve => delayed.push(resolve));
+            }
+            return Promise.resolve(jsonResponse(conversationPayload({
+                results: [{ session_id: 'private', display_name: selectedTitle, match: {} }],
+                accessibleCount: 7
+            })));
+        });
+        const search = loadSearchModule();
+        search.setupVontologySearchUI();
+        const input = document.getElementById('vontologySearchInput');
+        const results = document.getElementById('vontologySearchResults');
+        const badge = document.getElementById('conversationRecoveryCount');
+        input.value = 'draft';
+        await search.performVontologySearch(input.value);
+        expect(results.textContent).toContain('Personal draft');
+        expect(badge.textContent).toBe('7');
+        switching = true;
+        const count = search.__test_refreshConversationRecoveryCount();
+        const late = search.performVontologySearch('late');
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(delayed).toHaveLength(2);
+
+        document.dispatchEvent(new Event('orgSwitchStarted'));
+        expect(input.value).toBe('');
+        expect(input.disabled).toBe(true);
+        expect(badge.textContent).toBe('');
+        const calls = global.fetch.mock.calls.length;
+        await search.performVontologySearch('while switching');
+        document.dispatchEvent(new CustomEvent('von:tab-activated', { detail: { tabId: 'chatTab' } }));
+        delayed.forEach(resolve => resolve(jsonResponse(conversationPayload({
+            results: [{ session_id: 'stale', display_name: 'Old workspace', match: {} }],
+            accessibleCount: 12
+        }))));
+        await Promise.all([count, late]);
+        expect(global.fetch.mock.calls).toHaveLength(calls);
+        expect(results.textContent).toBe('');
+        expect(badge.textContent).toBe('');
+
+        switching = false;
+        document.dispatchEvent(new Event('orgSwitchFailed'));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(input.disabled).toBe(false);
+        expect(badge.textContent).toBe('7');
+        document.dispatchEvent(new Event('orgSwitchStarted'));
+        selectedTitle = 'Lab draft';
+        document.dispatchEvent(new Event('orgSwitched'));
+        expect(input.disabled).toBe(false);
+        await search.performVontologySearch('draft');
+        expect(results.textContent).toContain('Lab draft');
+        expect(results.textContent).not.toContain('Personal draft');
+        expect(results.textContent).not.toContain('Old workspace');
+    });
+
+    test('a restore response after sign-out cannot change the next search or emit a stale event', async () => {
+        installSearchDom({ recovery: true });
+        let finishRestore;
+        global.fetch.mockImplementation(url => {
+            if (url === '/von/api/session/delete_chat_session') {
+                return new Promise(resolve => { finishRestore = resolve; });
+            }
+            return Promise.resolve(jsonResponse(conversationPayload({
+                results: [{ session_id: 'old', session_name: 'Old draft', trashed: true, match: {} }]
+            })));
+        });
+        const search = loadSearchModule();
+        search.setupVontologySearchUI();
+        await search.__test_openRemovedConversations();
+        document.querySelector('.unified-search-restore-button').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const onRestore = jest.fn();
+        document.addEventListener('von:conversation-trash-changed', onRestore);
+        try {
+            document.dispatchEvent(new CustomEvent('authStatusChanged', { detail: { authenticated: false } }));
+            finishRestore(jsonResponse({ status: 'restored', session_id: 'old', trashed: false }));
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(onRestore).not.toHaveBeenCalled();
+            expect(document.getElementById('vontologySearchResults').textContent).toBe('');
+            expect(document.getElementById('conversationRecoveryCount').textContent).toBe('');
+        } finally {
+            document.removeEventListener('von:conversation-trash-changed', onRestore);
+        }
+    });
 });
