@@ -11,6 +11,7 @@ from src.backend.db import mongo_client as mc
 class _FakeCollection:
     def __init__(self, *, index_names: list[str] | None = None) -> None:
         self.index_names = list(index_names or [])
+        self.definitions: dict[str, dict[str, Any]] = {}
         self.list_indexes_calls = 0
         self.create_index_calls: list[dict[str, Any]] = []
         self.drop_index_calls: list[str] = []
@@ -19,10 +20,14 @@ class _FakeCollection:
         self.list_indexes_calls += 1
         return [{"name": name} for name in self.index_names]
 
+    def index_information(self) -> dict[str, dict[str, Any]]:
+        return {name: self.definitions.get(name, {}) for name in self.index_names}
+
     def create_index(self, keys: list[tuple[str, Any]], **kwargs: Any) -> None:
         name = str(kwargs.get("name") or "")
         if not name:
             name = "_".join(f"{field}_{direction}" for field, direction in keys)
+        self.definitions[name] = {"key": list(keys), **kwargs}
         self.create_index_calls.append({"keys": list(keys), "kwargs": dict(kwargs)})
         if name not in self.index_names:
             self.index_names.append(name)
@@ -45,6 +50,31 @@ class _FakeDb:
 
 def _reset_collection_index_state(monkeypatch) -> None:
     monkeypatch.setattr(mc, "_COLLECTION_INDEXES_READY", set())
+
+
+def test_private_reference_index_required_once_per_writing_client(monkeypatch):
+    _reset_collection_index_state(monkeypatch)
+    for _ in range(2):
+        db = _FakeDb("test_von_db", client=object())
+        monkeypatch.setattr(mc, "get_db", lambda db=db: db)
+        papers = cast(_FakeCollection, mc.get_private_papers_collection())
+        assert "owner_reference" not in papers.index_information()
+        assert papers.create_index_calls[0]["keys"] == [
+            ("owner", mc.ASCENDING),
+            ("saved_at", mc.DESCENDING),
+            ("_id", mc.DESCENDING),
+        ]
+        for _ in range(2):
+            assert mc.get_private_papers_collection(writing_reference=True) is papers
+        index = papers.index_information()["owner_reference"]
+        assert index["unique"] is True
+        assert index["key"] == [
+            ("owner", mc.ASCENDING),
+            ("doi", mc.ASCENDING),
+            ("kind", mc.ASCENDING),
+            ("value", mc.ASCENDING),
+        ]
+        assert len(papers.create_index_calls) == 2
 
 
 def test_text_value_indexes_are_ensured_once_per_database(monkeypatch):

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>My papers · Von</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/privatePapers.css') }}">
+  {% if csrf %}
+    <script defer src="{{ url_for('static', filename='js/privatePapers.js') }}"></script>
+  {% endif %}
+</head>
+<body>
+  {% macro reference_text(item) %}{% if item.kind == 'pmid' %}PMID:{% endif %}{{ item.doi | default(item.value) }}{% endmacro %}
+  {% macro reference_fields(item, edit=false) %}
+    {% if edit %}<input type="hidden" name="revision" value="{{ item.revision | default('0') }}">{% endif %}
+    <input type="hidden" name="kind" value="{{ 'citation' if item.kind == 'citation' else 'identifier' }}">
+    <input type="hidden" name="reference" value="{{ reference_text(item) }}">
+  {% endmacro %}
+  {% macro page_button(action, item) %}
+    <form method="post" action="/von/papers#results">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="{{ action }}">
+      {% if query %}<input type="hidden" name="query" value="{{ query }}">{% endif %}
+      {{ reference_fields(item, true) }}
+      <button type="submit">{{ action | capitalize }} {{ 'matches' if query else 'papers' }}</button>
+    </form>
+  {% endmacro %}
+  {% macro navigation() %}
+    {% if listing.newer or listing.older %}
+      <nav class="paper-pages" aria-label="{{ 'Search results' if query else 'Saved papers' }}">
+        {% if listing.newer %}{{ page_button('newer', listing.entries[0]) }}{% endif %}
+        {% if listing.older %}{{ page_button('older', listing.entries[-1]) }}{% endif %}
+      </nav>
+    {% endif %}
+  {% endmacro %}
+  {% macro results() %}
+    <h2 id="results" tabindex="-1">{{ 'Search results' if query else 'Saved papers' if listing.newer else 'Recent papers' }}</h2>
+    {% if listing.older and not listing.newer %}
+      {% if listing.entries | length == 1 %}
+        <p>Showing the most recent {{ 'match' if query else 'paper' }}.</p>
+      {% else %}
+        <p>Showing the {{ listing.entries | length }} most recent {{ 'matches' if query else 'papers' }}.</p>
+      {% endif %}
+    {% endif %}
+    {{ navigation() }}
+    {% for item in listing.entries %}
+      {{ citation(item, loop.index) }}
+    {% else %}
+      <p>{{ 'No matches in your library. Try a shorter phrase or a paper identifier.' if query else 'Your library is empty. Save a reference above to get started.' }}</p>
+    {% endfor %}
+    {% if listing.entries | length > 3 %}{{ navigation() }}{% endif %}
+  {% endmacro %}
+  {% macro citation(item, index=0) %}
+    <article>
+      {% if item.kind == 'citation' %}
+        <small>Saved citation</small>
+        <p>{{ item.value }}</p>
+      {% else %}
+        {% if item.title %}
+          <h3>{{ item.title }}</h3>
+          {% if item.authors %}<p>{{ item.authors | join(', ') }}</p>{% endif %}
+          <small>Crossref{% if item.publication_date %} · {{ item.publication_date }}{% endif %}</small>
+        {% else %}
+          <small>Unverified identifier</small>
+        {% endif %}
+        <a href="{{ item.source_uri }}" target="_blank" rel="noopener noreferrer">{% if item.kind == 'arxiv' %}arXiv:{{ item.value }}{% elif item.kind == 'pmid' %}PMID:{{ item.value }}{% else %}{{ item.doi }}{% endif %}</a>
+      {% endif %}
+      {% if item.note %}
+        <div class="note-block">
+          <small>My private note</small>
+          <p class="private-note">{{ item.note }}</p>
+        </div>
+      {% endif %}
+      <details>
+        <summary>{{ 'Edit private note' if item.note else 'Add private note' }}</summary>
+        <form method="post" action="/von/papers" autocomplete="off">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="action" value="note">
+          {{ reference_fields(item, true) }}
+          <input type="hidden" name="version" value="{{ item.note_version | default(0) }}">
+          <label for="note-{{ index }}">Private note</label>
+          <textarea id="note-{{ index }}" name="note" rows="4" maxlength="2048" spellcheck="false" aria-describedby="note-help-{{ index }}" {% if not item.note %}required{% endif %} placeholder="Title, authors, citation or reading notes">{{ item.note | default('') }}</textarea>
+          <small id="note-help-{{ index }}">Up to 2048 characters. Searchable in your library.{% if item.note %} Clear the text and save to remove it.{% endif %}</small>
+          <button type="submit">Save note</button>
+        </form>
+      </details>
+      {% if item.pdf %}
+        <form class="citation-export" method="post" action="/von/papers">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {{ reference_fields(item, true) }}
+          <input type="hidden" name="version" value="{{ item.pdf_version }}">
+          <strong>{{ item.pdf.filename }}</strong>
+          {% if preview is not defined %}
+            <button name="action" value="read_pdf">Read PDF text</button>
+          {% endif %}
+          <button name="action" value="download_pdf">Download PDF</button>
+          <button name="action" value="unlink_pdf">Unlink PDF</button>
+          <small>Unlinking keeps your original upload.</small>
+        </form>
+        {% if preview is defined %}
+          {% if preview.text %}
+            <details open>
+              <summary>PDF text</summary>
+              {% if preview.text_truncated %}
+                <p role="status">Partial text. The preview reached its limit. Download the PDF for the rest.</p>
+              {% endif %}
+              <small>Use Find in your browser to search this text. Check the original for figures, tables and reading order.</small>
+              <div class="pdf-text" dir="auto" tabindex="0" role="region" aria-label="Extracted PDF text">{{ preview.text }}</div>
+            </details>
+          {% elif preview.text_extraction == 'pdf_text_layer_empty' and not preview.text_truncated %}
+            <p role="status">No embedded text found. This may be a scan. Download the PDF to read it.</p>
+          {% else %}
+            <p role="status">Text preview is unavailable. Download the PDF to read the original.</p>
+          {% endif %}
+        {% endif %}
+      {% elif choices is defined %}
+        {% if upload_enabled %}
+          <form class="pdf-picker" method="post" action="/von/papers" enctype="multipart/form-data">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            {{ reference_fields(item, true) }}
+            <input type="hidden" name="version" value="{{ item.pdf_version | default(0) }}">
+            <label for="library-pdf">PDF from this device</label>
+            <input id="library-pdf" type="file" name="pdf" accept=".pdf,application/pdf" required aria-describedby="pdf-help">
+            <small id="pdf-help">Up to 8 MiB. Stays in your private uploads. No chat message is sent.</small>
+            <button name="action" value="upload_pdf">Upload and link PDF</button>
+          </form>
+        {% else %}
+          <p role="status">Uploads need site setup. Ask the site operator to enable file uploads. You can still link a recent private PDF.</p>
+        {% endif %}
+        <form class="pdf-picker" method="post" action="/von/papers">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {{ reference_fields(item, true) }}
+          <input type="hidden" name="version" value="{{ item.pdf_version | default(0) }}">
+          <fieldset>
+            <legend>Choose a private PDF</legend>
+            <strong>Recent PDF uploads</strong>
+            {% for file in choices %}
+              <label>
+                <input type="radio" name="file_id" value="{{ file.file_id }}" required>
+                {{ file.filename }} · {{ file.size | filesizeformat }}{% if file.uploaded_at %} · {{ file.uploaded_at[:16] | replace("T", " ") }} UTC{% endif %}
+              </label>
+            {% else %}
+              <span>No recent PDF uploads found.</span>
+            {% endfor %}
+          </fieldset>
+          <small>Up to 20 recent private uploads, including PDFs from chat.</small>
+          {% if choices %}<button name="action" value="link_pdf">Link PDF</button>{% endif %}
+        </form>
+      {% else %}
+        <form class="citation-export" method="post" action="/von/papers">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          {{ reference_fields(item) }}
+          <button name="action" value="choose_pdf">Add PDF</button>
+        </form>
+      {% endif %}
+      <form class="citation-export" method="post" action="/von/papers">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="export">
+        {{ reference_fields(item) }}
+        <button type="submit">Download citation</button>
+        <small>CSL JSON · No private notes</small>
+      </form>
+      <details>
+        <summary>Correct reference</summary>
+        <form method="post" action="/von/papers" autocomplete="off">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="action" value="correct">
+          {{ reference_fields(item, true) }}
+          <input type="hidden" name="note_version" value="{{ item.note_version | default(0) }}">
+          <input type="hidden" name="pdf_version" value="{{ item.pdf_version | default(0) }}">
+          <label for="replacement-{{ index }}">Corrected reference</label>
+          <textarea id="replacement-{{ index }}" name="replacement" required maxlength="2048" rows="2" spellcheck="false">{{ reference_text(item) }}</textarea>
+          <fieldset>
+            <legend>Corrected reference format</legend>
+            <label><input type="radio" name="new_kind" value="identifier" {% if item.kind != 'citation' %}checked{% endif %}> DOI, arXiv ID, PMID or link</label>
+            <label><input type="radio" name="new_kind" value="citation" {% if item.kind == 'citation' %}checked{% endif %}> Citation text</label>
+          </fieldset>
+          <small>Your note and PDF stay with this entry. This clears previous Crossref details. No external lookup is made.</small>
+          <button type="submit">Save correction</button>
+        </form>
+      </details>
+    </article>
+  {% endmacro %}
+  {% if csrf %}
+    <section id="library-check">
+      <h1>My papers</h1>
+      <p role="status">Checking your session…</p>
+      <noscript>Enable JavaScript to confirm your session and open your library.</noscript>
+      <button hidden type="button">Retry</button>
+      <a href="/von/papers">Reopen My papers</a>
+    </section>
+  {% endif %}
+  <main{% if csrf %} hidden{% endif %}>
+    <nav><a href="/von/">← Von</a>{% if csrf %}<a href="/von/papers">Recent papers</a>{% endif %}</nav>
+    <h1>My papers</h1>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if draft %}<p>Your draft</p><p class="private-note">{{ draft }}</p>{% endif %}
+    {% if paper %}
+      <h2>{{ 'Reference corrected' if corrected else pdf_status or note_status or ('Saved in your library' if saved else 'Found in your library') }}</h2>
+      {{ citation(paper) }}
+    {% endif %}
+    {% if csrf %}
+      <p>Your private library follows you across workspaces. Saving here leaves lab records unchanged.</p>
+      {% if listing and listing.entries and not query %}
+        <details class="library-export">
+          <summary>Export my library</summary>
+          <form method="post" action="/von/papers">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="action" value="export_all">
+            <p>Download every saved reference, including older entries, as CSL JSON for a citation manager. Private notes stay in Von.</p>
+            <button type="submit">Download all references</button>
+          </form>
+        </details>
+      {% endif %}
+      <form class="library-search" role="search" method="post" action="/von/papers" autocomplete="off">
+        <input name="csrf" type="hidden" value="{{ csrf }}">
+        <input name="action" type="hidden" value="search">
+        <label for="query">Search my papers</label>
+        <div>
+          <input id="query" type="search" name="query" maxlength="256" required spellcheck="false" placeholder="Title, author, note, citation or ID" value="{{ query | default('') }}">
+          <button type="submit">Search</button>
+        </div>
+      </form>
+      {% if listing and query %}{{ results() }}{% endif %}
+      <form method="post" action="/von/papers" autocomplete="off">
+        <input name="csrf" type="hidden" value="{{ csrf }}">
+        <label for="reference">Paper reference</label>
+        <p id="formats">Paste a DOI, arXiv ID, PMID or a link from those services. For other sources, choose citation text.</p>
+        <input id="reference" name="reference" type="text" required maxlength="2048" aria-describedby="formats" autocapitalize="none" spellcheck="false" value="{{ reference | default('') }}">
+        <fieldset>
+          <legend>Reference format</legend>
+          <label><input type="radio" name="kind" value="identifier" {% if kind != 'citation' %}checked{% endif %}> Identifier or link</label>
+          <label><input type="radio" name="kind" value="citation" {% if kind == 'citation' %}checked{% endif %}> Citation text</label>
+        </fieldset>
+        <label class="option"><input type="checkbox" name="crossref" value="yes"> Send a DOI to Crossref for citation details when saving</label>
+        <div class="actions">
+          <button name="action" value="save">Save privately</button>
+          <button name="action" value="find">Find in my papers</button>
+        </div>
+      </form>
+    {% endif %}
+    {% if listing and not query %}{{ results() }}{% endif %}
+  </main>
+</body>
+</html>

@@ -2866,6 +2866,32 @@ def get_migrations_log_collection() -> Collection | None:
     return None
 
 
+def get_private_papers_collection(*, writing_reference: bool = False) -> Collection:
+    db = get_db()
+    if db is None:
+        raise RuntimeError("Paper storage is unavailable")
+    # The original _id embeds the reference and cannot change. A unique
+    # secondary key lets a correction keep the same record, including legacy
+    # entries. Reads remain available if this required write index fails.
+    index = "private_papers.owner_reference"
+    if writing_reference and not _collection_indexes_are_ready(db, index):
+        with _COLLECTION_INDEXES_LOCK:
+            if not _collection_indexes_are_ready(db, index):
+                db["private_papers"].create_index(
+                    [(key, ASCENDING) for key in ("owner", "doi", "kind", "value")],
+                    unique=True,
+                    name="owner_reference",
+                )
+                _mark_collection_indexes_ready(db, index)
+    return _ensure_collection_indexes_once(
+        db,
+        "private_papers",
+        lambda coll: coll.create_index(
+            [("owner", ASCENDING), ("saved_at", DESCENDING), ("_id", DESCENDING)]
+        ),
+    )
+
+
 def get_application_settings_collection() -> Collection | None:
     """Returns the 'application_settings' collection instance.
     Ensures indexes for efficient querying of settings.

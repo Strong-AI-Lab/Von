@@ -13,6 +13,7 @@ from ...services.von_user_authentication_service import (
     login_email_log_fingerprint,
     normalise_von_login_email,
 )
+from .private_paper_routes import start_library_session
 import time
 
 auth_bp = Blueprint("auth_bp", __name__)
@@ -328,6 +329,7 @@ def callback():
             GOOGLE_OAUTH_LOGIN_EMAIL_ASSURANCE
         )
         session.pop("browser_test_fixture_id", None)
+        start_library_session()
         print(
             "[auth_callback] session_updated user_concept_id="
             f"{user_concept_id} email_fingerprint="
@@ -519,6 +521,7 @@ def exchange_auth_token():
     session["auth_provider"] = "google_oauth"
     session[AUTHENTICATION_ASSURANCE_SESSION_KEY] = GOOGLE_OAUTH_LOGIN_EMAIL_ASSURANCE
     session.pop("browser_test_fixture_id", None)
+    start_library_session()
 
     # Provide a consistent slug-style user_id for downstream session-aware routes
     # (org selection, namespace derivation) that currently expect a plain slug.
