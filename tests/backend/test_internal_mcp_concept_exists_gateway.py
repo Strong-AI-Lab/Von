@@ -73,12 +73,12 @@ def test_concept_exists_binds_namespace_actor_for_access_decision(
     assert allowed["exists"] is True
     assert allowed["accessible"] is True
     assert allowed["access"]["organisation_concept_id"] == "#V#sail"
-    assert denied["exists"] is True
+    assert denied["exists"] is False
     assert denied["accessible"] is False
-    assert denied["access"]["restriction_families_present"] == ["specific_to_org"]
+    assert denied["access"] == {"exists": False, "accessible": False}
 
 
-def test_fetch_concept_returns_access_denied_without_leaking_payload(
+def test_fetch_concept_hides_inaccessible_record(
     monkeypatch,
 ) -> None:
     gateway = _build_gateway()
@@ -113,7 +113,8 @@ def test_fetch_concept_returns_access_denied_without_leaking_payload(
     ).payload
 
     assert result["success"] is False
-    assert result["error_code"] == "access_denied"
-    assert result["error_details"]["exists"] is True
-    assert result["error_details"]["accessible"] is False
+    assert result["error_code"] == "concept_not_found"
+    assert "exists" not in result["error_details"]
+    assert "accessible" not in result["error_details"]
+    assert "specific_to_user" not in str(result)
     assert "direct_concept_name" not in result

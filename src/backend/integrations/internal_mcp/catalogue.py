@@ -899,18 +899,29 @@ def _get_concept_by_concept_id(**kwargs):
         return denial
     context_view = _internal_mcp_knowledge_context_view(actor_scope)
 
+    def not_found():
+        return make_error_response(
+            "concept_not_found",
+            f"Concept not found: {concept_id}",
+            details={
+                "concept_id": concept_id,
+                "status": "not_found",
+                "lookup_modes": ["exact_concept_id", "exact_code_alias"],
+            },
+            suggestions=[
+                (
+                    "Use resolve_concept_by_name for a human-readable name "
+                    "or legacy variant"
+                ),
+                "Use search_concepts when the exact concept ID is unknown",
+            ],
+            related_concept_ids=[concept_id],
+        )
+
     with _bind_internal_mcp_scoped_assertion_actor(actor_scope):
         access = describe_concept_access(concept_id)
         if access.get("exists") is True and access.get("accessible") is False:
-            return make_error_response(
-                "access_denied",
-                f"Concept is not accessible: {concept_id}",
-                details=access,
-                suggestions=[
-                    "Use search_concepts under the current namespace to find accessible concepts",
-                    "Choose an accessible concept before attempting reads or writes",
-                ],
-            )
+            return not_found()
 
         try:
             concept = get_concept_by_concept_id_exact(concept_id=concept_id)
@@ -936,23 +947,7 @@ def _get_concept_by_concept_id(**kwargs):
                     concept = None
 
         if not concept:
-            return make_error_response(
-                "concept_not_found",
-                f"Concept not found: {concept_id}",
-                details={
-                    "concept_id": concept_id,
-                    "status": "not_found",
-                    "lookup_modes": ["exact_concept_id", "exact_code_alias"],
-                },
-                suggestions=[
-                    (
-                        "Use resolve_concept_by_name for a human-readable name "
-                        "or legacy variant"
-                    ),
-                    "Use search_concepts when the exact concept ID is unknown",
-                ],
-                related_concept_ids=[concept_id],
-            )
+            return not_found()
 
         # Use shared enrichment logic (migrate-on-read plus text-relation names).
         concept = enrich_concept_with_text_relations(concept)
@@ -4173,6 +4168,10 @@ def _concept_exists(**kwargs):
                 ],
             )
         access = describe_concept_access(concept_id)
+        # The tool describes the caller's visible collection. Do not expose
+        # internal diagnostics about a different audience's record.
+        if access.get("accessible") is False:
+            access = {"exists": False, "accessible": False}
         access_exists = access.get("exists")
         if isinstance(access_exists, bool):
             exists = access_exists or is_code_concept_id(concept_id)
@@ -41273,7 +41272,7 @@ def _build_default_catalogue_core_definitions() -> List[MethodDefinition]:
             input_schema=_concept_exists_input_schema(),
             output_schema=_concept_exists_output_schema(),
             category="read",
-            description="Minimal existence/accessibility check for a concept_id. Use before expensive fetch operations or when you need to validate user input.",
+            description="Check whether a concept_id is visible to the caller. A negative result includes hidden concepts. Use before expensive fetch operations or when you need to validate user input.",
         ),
         MethodDefinition(
             name="fetch_concept_content",

@@ -1443,21 +1443,9 @@ def get_vontology_node_content(
             if isinstance(service_doc, dict):
                 doc = service_doc
         except ConceptNotFoundError:
-            try:
-                from ..security.access_control import describe_concept_access
-
-                access = describe_concept_access(identifier)
-                if access.get("exists") is True and access.get("accessible") is False:
-                    return {
-                        "error": (
-                            f"Concept '{identifier}' is not accessible in the current context."
-                        ),
-                        "error_code": "access_denied",
-                        "concept_id": identifier,
-                        "access": access,
-                    }
-            except Exception:
-                pass
+            # Keep inaccessible subjects on the ordinary missing path, including
+            # soft browser reads and the shared content tool.
+            pass
         except Exception as service_err:
             logger.debug(
                 "Canonical concept service lookup failed for '%s': %s",
