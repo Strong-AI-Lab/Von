@@ -58,7 +58,23 @@ def expire(manager, instance):
     )
 
 
-def test_atomic_task_claim_race(manager):
+def test_atomic_task_claim_race(manager, monkeypatch):
+    # mongomock can mutate a document while another thread copies it. Model
+    # MongoDB atomicity per command, leaving the multi-command claim racing.
+    from threading import RLock
+
+    lock = RLock()
+    coll = manager._get_instances_collection()
+
+    def atomic(command):
+        def run(*args, **kwargs):
+            with lock:
+                return command(*args, **kwargs)
+
+        return run
+
+    for name in ("find_one", "find_one_and_update", "update_one"):
+        monkeypatch.setattr(coll, name, atomic(getattr(coll, name)))
     docs = [make_instance(manager, str(i)) for i in range(8)]
     barrier = Barrier(8)
 

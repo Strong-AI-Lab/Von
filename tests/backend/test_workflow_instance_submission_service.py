@@ -814,11 +814,13 @@ def test_verify_workflow_runnable_accepts_shared_conversation_actions_via_fallba
     assert verification.contract_validation.get("valid") is True
 
 
-def test_verify_workflow_runnable_accepts_turn_execution_runtime_support_actions() -> None:
-    workflow_action_ids = (
-        "turn_execution.critic",
-        "turn_execution.completion_gate",
-    )
+@pytest.mark.parametrize("include_retired_gate", [False, True])
+def test_verify_workflow_runnable_turn_execution_support(include_retired_gate: bool) -> None:
+    # The explicit critic remains supported. The retired gate must never
+    # become runnable through the registry's general fallback handler.
+    workflow_action_ids = ("turn_execution.critic",)
+    if include_retired_gate:
+        workflow_action_ids += ("turn_execution.completion_gate",)
     graph = {
         "workflow_id": "#V#conversation_turn_execution_workflow",
         "initial_step": "#V#start",
@@ -863,6 +865,10 @@ def test_verify_workflow_runnable_accepts_turn_execution_runtime_support_actions
     ):
         verification = verify_workflow_runnable("#V#conversation_turn_execution_workflow")
 
+    if include_retired_gate:
+        assert verification.runnable_verification_success is False
+        assert "turn_execution.completion_gate" in verification.unsupported_action_ids
+        return
     assert verification.runnable_verification_success is True
     assert set(verification.discovered_action_ids) == set(workflow_action_ids)
     assert verification.unsupported_action_ids == ()

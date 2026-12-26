@@ -451,23 +451,44 @@ class DurableWorkflowWorker:
             return
 
         def _start_instance(instance: WorkflowInstance) -> bool:
-            with self._lock:
-                if instance.instance_id in self._current_instances:
-                    return False
-
-                thread = threading.Thread(
-                    target=self._process_instance,
-                    args=(instance,),
-                    name=f"{self._worker_id}_{instance.instance_id[:8]}",
-                    daemon=True,
-                )
-                self._current_instances[instance.instance_id] = thread
-                if instance.claim_token:
-                    self._current_claim_tokens[instance.instance_id] = (
-                        instance.claim_token
+            identifier = instance.instance_id
+            token = instance.claim_token
+            started = False
+            try:
+                with self._lock:
+                    if identifier in self._current_instances:
+                        # A previous execution may still be unwinding after
+                        # expiry. Never release its token or overwrite its slot.
+                        if token == self._current_claim_tokens.get(identifier):
+                            token = None
+                        return False
+                    thread = threading.Thread(
+                        target=self._process_instance,
+                        args=(instance,),
+                        name=f"{self._worker_id}_{identifier[:8]}",
+                        daemon=True,
                     )
-                thread.start()
-                return True
+                    self._current_instances[identifier] = thread
+                    if token:
+                        self._current_claim_tokens[identifier] = token
+                    try:
+                        thread.start()
+                        started = True
+                    finally:
+                        if not started:
+                            self._current_instances.pop(identifier, None)
+                            self._current_claim_tokens.pop(identifier, None)
+                    return True
+            finally:
+                if not started and token:
+                    # Stop local heartbeats first. A fenced release failure
+                    # leaves only the bounded database lease.
+                    try:
+                        self._instance_manager.release_lock(
+                            identifier, self._worker_id, claim_token=token
+                        )
+                    except Exception:
+                        logger.exception("Failed to release unstarted claim %s", identifier)
 
         started_count = 0
         for _ in range(available_slots):
@@ -481,8 +502,9 @@ class DurableWorkflowWorker:
             )
             if instance is None:
                 break
-            if _start_instance(instance):
-                started_count += 1
+            if not _start_instance(instance):
+                break
+            started_count += 1
 
         available_slots -= started_count
         background_capacity = max(
@@ -506,7 +528,8 @@ class DurableWorkflowWorker:
             )
             if instance is None:
                 break
-            _start_instance(instance)
+            if not _start_instance(instance):
+                break
 
         if started_count or general_slots:
             self._record_worker_heartbeat()
