@@ -185,7 +185,8 @@ def test_turn_binding_correlates_attempt_and_serialises_one_conversation() -> No
 def test_shared_conversation_fifo_crosses_scopes_and_orders_timestamp_ties(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fixed_now = datetime(2026, 8, 27, 12, 0, tzinfo=timezone.utc)
+    # Tie enqueue times without backdating terminal TTLs against the real DB clock.
+    fixed_now = datetime.now(timezone.utc)
     monkeypatch.setattr(queue_service, "_now", lambda: fixed_now)
     owner_scope = queue_service.build_queue_scope(
         user_concept_id="#V#owner",
@@ -1104,7 +1105,8 @@ def test_cancel_failed_record_is_scoped_durable_and_preserves_failure_evidence()
             queue_id=queued["queue_id"],
         )
 
-    assert exc_info.value.error_code == "scope_mismatch"
+    assert exc_info.value.error_code == "not_found"
+    assert not exc_info.value.details
     recent_failed = queue_service.list_recent_failed_queue_records(scope=scope)
     assert recent_failed[0]["queue_id"] == queued["queue_id"]
 

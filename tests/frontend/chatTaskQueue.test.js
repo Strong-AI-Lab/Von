@@ -11,6 +11,7 @@ jest.mock('../../src/frontend/web/von_interface/static/js/apiService.js', () => 
     annotateTurn: jest.fn(),
     fetchWithTimeout: jest.fn(),
     getUserContext: jest.fn(),
+    ensureUniqueWindowSessionId: jest.fn(async () => 'mock-window-session-id'),
     getWindowSessionId: jest.fn(() => 'mock-window-session-id'),
     postJson: jest.fn(),
     WINDOW_SESSION_HEADER: 'X-Von-Window-Session'
@@ -2127,7 +2128,7 @@ describe('chat task queue', () => {
             .toBe(false);
     }, 15000);
 
-    test('shows a precise persisted update failure for an editable legacy row', async () => {
+    test.each(['not_found', 'scope_mismatch'])('does not infer queue ownership from %s', async code => {
         const {
             __testOnly_refreshChatPromptQueueFromServer,
         } = require(chatTabModulePath);
@@ -2155,9 +2156,8 @@ describe('chat task queue', () => {
                     status: 404,
                     json: async () => ({
                         success: false,
-                        error: 'prompt queue record belongs to a different scope',
-                        error_code: 'scope_mismatch',
-                        details: { current_status: 'queued', scope_match: false }
+                        error_code: code,
+                        details: code === 'not_found' ? {} : { current_status: 'queued', scope_match: false }
                     })
                 });
             }
@@ -2173,7 +2173,7 @@ describe('chat task queue', () => {
         await flushMicrotasks();
 
         expect(document.querySelector('.chat-task-queue-sync-warning')?.textContent).toBe(
-            'This queued task belongs to a different browser or organisation scope.'
+            'This queued task is unavailable in this workspace.'
         );
     }, 15000);
 

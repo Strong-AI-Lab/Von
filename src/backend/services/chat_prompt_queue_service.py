@@ -924,36 +924,20 @@ def _transition_not_found_error(
     expected_statuses: Sequence[str],
     fallback_message: str,
 ) -> ChatPromptQueueRecordNotFound:
-    doc = _collection().find_one({"queue_id": queue_id})
-    expected = [status for status in expected_statuses if status in VALID_STATUSES]
-    base_details: dict[str, Any] = {
-        "queue_id": queue_id,
-        "expected_statuses": expected,
-    }
+    # Diagnostics must respect the same boundary as the attempted transition.
+    doc = _collection().find_one(
+        {**_compatible_scope_query(scope), "queue_id": queue_id},
+        {"status": 1},
+    )
     if not doc:
-        return ChatPromptQueueRecordNotFound(
-            fallback_message,
-            error_code="not_found",
-            details={**base_details, "exists": False},
-        )
+        return ChatPromptQueueRecordNotFound(fallback_message, error_code="not_found")
     current_status = doc.get("status")
-    scope_match = _scope_matches(doc, scope)
-    if not scope_match:
-        return ChatPromptQueueRecordNotFound(
-            "prompt queue record belongs to a different scope",
-            error_code="scope_mismatch",
-            details={
-                **base_details,
-                "exists": True,
-                "scope_match": False,
-                "current_status": current_status,
-            },
-        )
     return ChatPromptQueueRecordNotFound(
         f"prompt queue record is {current_status or 'unknown'}, not in the expected state",
         error_code="wrong_state",
         details={
-            **base_details,
+            "queue_id": queue_id,
+            "expected_statuses": [s for s in expected_statuses if s in VALID_STATUSES],
             "exists": True,
             "scope_match": True,
             "current_status": current_status,

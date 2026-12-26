@@ -35581,8 +35581,8 @@ function describeChatPromptQueueApiError(error, fallbackMessage) {
     if (code === 'backend_unavailable') {
         return 'Queue storage is temporarily unavailable.';
     }
-    if (code === 'scope_mismatch') {
-        return 'This queued task belongs to a different browser or organisation scope.';
+    if (code === 'not_found' || code === 'scope_mismatch') {
+        return 'This queued task is unavailable in this workspace.';
     }
     if (code === 'wrong_state') {
         if (currentStatus === CHAT_PROMPT_QUEUE_STATUS_COMPLETED) {
@@ -35598,9 +35598,6 @@ function describeChatPromptQueueApiError(error, fallbackMessage) {
             return 'This queued task is already running on the server.';
         }
         return 'This queued task is no longer in the expected server state.';
-    }
-    if (code === 'not_found') {
-        return 'This queued task is no longer on the server.';
     }
     if (code === 'invalid_input') {
         return 'This queued task could not be saved because its stored data is invalid.';
