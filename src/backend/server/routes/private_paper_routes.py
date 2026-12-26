@@ -1,5 +1,8 @@
 """Private personal paper library, independent of shared ontology publication."""
 
+import hashlib
+import json
+import os
 import secrets
 from contextlib import ExitStack
 from io import BytesIO
@@ -480,3 +483,79 @@ def library():
             draft=draft,
             error="Could not verify your library. Try finding the reference again.",
         )
+
+
+@private_papers_bp.route("/von/papers/review/<ticket>", methods=["GET", "POST"])
+def citation_review(ticket):
+    """Share an immutable citation copy, only from a confirmed destination window."""
+    from itsdangerous import BadData
+
+    from ...security.access_control import get_effective_organisation_concept_id
+    from ...services.ontology_authority_membership_coordination_service import (
+        organisation_membership_scope_barrier,
+    )
+    from ...services.organisation_membership_service import (
+        resolve_user_organisation_membership,
+    )
+    from ...services.research_chat import review_citation
+    from ...services.scoped_assertion_service import store_text_assertion
+
+    actor = _session_actor()
+    if not actor or os.environ.get("VON_RESEARCH_CHAT_ENABLE") != "1":
+        return "", 404
+    request.max_content_length = 4096
+    try:
+        target, name, citation = review_citation(actor, ticket)
+        if request.method == "GET":
+            return render_template(
+                "review_citation.html",
+                group=name,
+                target=target,
+                citation=citation,
+                csrf=session["paper_form_token"],
+            )
+
+        if (
+            not request.headers.get("X-Von-Window-Session")
+            or get_effective_organisation_concept_id() != target
+            or request.files
+            or set(request.form) != {"action", "csrf"}
+            or request.form.getlist("action") != ["publish"]
+            or len(request.form.getlist("csrf")) != 1
+            or not secrets.compare_digest(
+                request.form["csrf"].encode(), session["paper_form_token"].encode()
+            )
+        ):
+            return "", 403
+
+        with organisation_membership_scope_barrier(actor, target):
+            if not resolve_user_organisation_membership(actor, target):
+                return "", 403
+            text = json.dumps(citation, sort_keys=True, ensure_ascii=False)
+            result = store_text_assertion(
+                text=text,
+                scope_mode="organisation",
+                acting_user_concept_id=actor,
+                organisation_concept_id=target,
+                allow_reassertion=False,
+                source_event_id="citation-" + hashlib.sha256(text.encode()).hexdigest(),
+            )
+        saved = result["canonical_read_back"]
+        if (
+            saved["status"] != "asserted"
+            or saved["object_text"]["text"] != text
+            or saved["scope"]["audience_keys"] != ["org:" + target]
+            or saved["provenance"]["asserted_by_user_concept_id"] != actor
+        ):
+            return "", 409
+        return {
+            "status": "shared",
+            "target": target,
+            "changed": result["changed"],
+            "assertion_id": saved["assertion_id"],
+            "remote_receipt": None,
+        }
+    except (BadData, PermissionError):
+        return "", 404
+    except (PyMongoError, RuntimeError):
+        return "", 503
