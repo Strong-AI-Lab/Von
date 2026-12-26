@@ -49,7 +49,7 @@ def test_history_sessions_passes_agent_visibility_and_returns_counts(
     called = {}
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -157,7 +157,7 @@ def test_history_sessions_projects_server_conversation_preferences(
 ):
     _, client = app_client
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -217,7 +217,7 @@ def test_history_sessions_tolerates_shared_invite_lookup_failure(
     _, client = app_client
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -283,7 +283,7 @@ def test_history_sessions_skips_bad_shared_invite_rows(monkeypatch, app_client):
     _, client = app_client
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -383,7 +383,7 @@ def test_history_sessions_returns_degraded_payload_for_transient_history_errors(
     import src.backend.services.chat_history_service as chat_history_service
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -432,7 +432,7 @@ def test_history_sessions_ignores_stale_flask_active_session_id(
         sess["session_id"] = "stale-session-id"
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -509,7 +509,7 @@ def test_history_sessions_returns_effective_active_session_id_when_authorised(
         sess["session_id"] = "stale-session-id"
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#u",
     )
     monkeypatch.setattr(
@@ -574,7 +574,7 @@ def test_history_sessions_returns_effective_active_session_id_when_authorised(
 @pytest.mark.parametrize("include_imported", [False, True])
 def test_history_sessions_import_display_is_explicit(monkeypatch, app_client, include_imported):
     _, client = app_client
-    monkeypatch.setattr("src.backend.security.access_control.get_effective_user_concept_id", lambda: "#V#u")
+    monkeypatch.setattr("src.backend.security.access_control.get_authenticated_user_concept_id", lambda: "#V#u")
     monkeypatch.setattr(von_routes, "get_effective_context", lambda *a, **k: {"namespace": "#V#u", "chat_session_id": None})
     observed = {}
     def summaries(*a, **kwargs):

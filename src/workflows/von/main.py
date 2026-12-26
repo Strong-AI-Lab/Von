@@ -419,13 +419,6 @@ def main():
         generate_func=llm_client.generate,
     )
 
-    # ADDED: Route for the settings tab
-    # This one is kept as it appears first and is correctly placed before blueprint registration.
-    @app.route("/settings")
-    def serve_settings_tab_route():
-        """Serves the settings tab."""
-        return render_template("settings_tab.html")
-
     # ADDED: Routes for individual tab templates (modular architecture)
     @app.route("/chat_tab")
     def serve_chat_tab_route():
@@ -450,11 +443,6 @@ def main():
     def serve_entity_tab_route():
         """Serves the entity tab template."""
         return render_template("entity_tab.html")
-
-    @app.route("/concept_tab")
-    def serve_concept_tab_route():
-        """Serves the concept tab template."""
-        return render_template("concept_tab.html")
 
     @app.route("/annotation_tab")
     def serve_annotation_tab_route():

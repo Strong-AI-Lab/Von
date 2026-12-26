@@ -10,7 +10,7 @@ from google.auth.transport.requests import Request
 from google.oauth2 import id_token
 from .services.google_oauth_config import (
     configure_oauthlib_insecure_transport,
-    load_secret_from_env_or_file,
+    google_oauth_client_credentials,
 )
 
 _DEFAULT_GOOGLE_OAUTH_CLOCK_SKEW_SECONDS = 10
@@ -30,12 +30,7 @@ except Exception:  # pragma: no cover
 
 class GoogleAuthService:
     def __init__(self):
-        self.client_id = load_secret_from_env_or_file(
-            "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_ID_FILE"
-        )
-        self.client_secret = load_secret_from_env_or_file(
-            "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_SECRET_FILE"
-        )
+        self.client_id, self.client_secret = google_oauth_client_credentials()
         # Default now prefers localhost (previously 127.0.0.1) for consistency with docs & Google console entries.
         self.redirect_uri = os.getenv(
             "GOOGLE_OAUTH_REDIRECT_URI",

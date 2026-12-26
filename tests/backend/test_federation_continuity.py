@@ -369,3 +369,65 @@ def test_capacity_is_checked_before_filtering_legacy_namespaces(nodes, monkeypat
     monkeypatch.setattr(c, "MAX_RECORDS", 2)
     with pytest.raises(ValueError, match="capacity exceeded"):
         c.collect_catalogue(da, settings)
+
+
+def test_new_access_scope_withdraws_file_and_graph_even_for_existing_peer(
+    nodes, monkeypatch
+):
+    from src.backend.services import computer_file_copy_service as files
+
+    a, b, da, db, _ = prepare(nodes)
+    first = sync(a, b, da, db)
+    assert any(r["kind"] == "public_relation" for r in first["payload"]["records"])
+    wire(monkeypatch, a, b, da, db)
+    fid = find_id(db, "file_manifest")
+    da.concepts.update_many(
+        {"concept_id": {"$in": ["#V#deck", "#V#topic"]}},
+        {"$set": {"access_scope": {"mode": "future"}}},
+    )
+    monkeypatch.setattr(
+        files,
+        "fetch_file_copy_bytes",
+        lambda **kw: pytest.fail("read restricted bytes"),
+    )
+    with (
+        override_current_actor("#V#alice", "#V#lab"),
+        pytest.raises(PermissionError, match="withdrawn"),
+    ):
+        c.import_file(fid)
+    latest = sync(a, b, da, db)
+    assert {r["kind"] for r in latest["payload"]["records"]}.isdisjoint(
+        {"public_relation", "file_manifest"}
+    )
+
+
+def test_indexed_catalogue_and_demand_read_preserve_audience(nodes, monkeypatch):
+    a, b, da, db, _ = prepare(nodes)
+    parent = da.chat_history.find_one({"session_id": "meeting"})
+    for i, message in enumerate(parent["history"]):
+        da.conversation_transcript_messages.insert_one(
+            {"session": parent["_id"], "position": i, "message": message}
+        )
+    da.chat_history.update_one(
+        {"_id": parent["_id"]},
+        {
+            "$unset": {"history": ""},
+            "$set": {
+                "transcript_format": "indexed_messages.v1",
+                "transcript_count": 3,
+                "transcript_revision": 1,
+                "transcript_message_count": 3,
+            },
+        },
+    )
+    snapshot = p.encode(sync(a, b, da, db))
+    assert b"Explain this paper" in snapshot and b"HIDDEN" not in snapshot
+    wire(monkeypatch, a, b, da, db)
+    fid = find_id(db, "conversation")
+    with override_current_actor("#V#alice", "#V#lab"):
+        result = c.read_conversation(fid)
+        assert "It explains image generation" in result["text"]
+        assert "HIDDEN" not in result["text"]
+        a["exports"]["dgx"]["conversation_scopes"] = []
+        with pytest.raises(PermissionError, match="withdrawn"):
+            c.read_conversation(fid)

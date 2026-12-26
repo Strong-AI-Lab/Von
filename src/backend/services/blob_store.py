@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from email.header import Header
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 
 @dataclass(frozen=True)
@@ -304,6 +306,28 @@ def _is_endpoint_openstack_failure(exc: Exception) -> bool:
     return any(marker in text for marker in markers)
 
 
+def _require_mutable_key(key: str) -> None:
+    from ..db.shared_store import MARKER
+
+    if _normalise_key(key).casefold() == MARKER:
+        raise ValueError("The shared storage marker is operator-managed.")
+
+
+@contextmanager
+def _publish_file(path: Path):
+    """Make a completed write visible with a single same-directory rename."""
+    pending = path.with_name(f".von-upload-{uuid4().hex}.tmp")
+    stream = pending.open("xb")
+    try:
+        with stream:
+            yield stream
+        if path.is_file():
+            shutil.copymode(path, pending)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 class LocalBlobStore:
     def __init__(self, root_dir: Path):
         self._root_dir = root_dir
@@ -324,9 +348,11 @@ class LocalBlobStore:
         content_type: str | None = None,
         metadata: Mapping[str, str] | None = None,
     ) -> BlobRef:
+        _require_mutable_key(key)
         path = self._resolve_path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        with _publish_file(path) as stream:
+            stream.write(data)
 
         # Metadata is stored as a sibling JSON file. This is intentionally simple and
         # cross-platform; it also keeps the abstraction compatible with object stores.
@@ -334,7 +360,8 @@ class LocalBlobStore:
             meta_path = path.with_suffix(path.suffix + ".meta.json")
             import json
 
-            meta_path.write_text(json.dumps(dict(metadata), indent=2), encoding="utf-8")
+            with _publish_file(meta_path) as stream:
+                stream.write(json.dumps(dict(metadata), indent=2).encode("utf-8"))
 
         return BlobRef(
             backend="local",
@@ -353,21 +380,25 @@ class LocalBlobStore:
         content_type: str | None = None,
         metadata: Mapping[str, str] | None = None,
     ) -> BlobRef:
+        _require_mutable_key(key)
         source = Path(path)
         destination = self._resolve_path(key)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        with source.open("rb") as reader, _publish_file(destination) as writer:
+            shutil.copyfileobj(reader, writer)
+            size = writer.tell()
         if metadata:
             meta_path = destination.with_suffix(destination.suffix + ".meta.json")
             import json
 
-            meta_path.write_text(json.dumps(dict(metadata), indent=2), encoding="utf-8")
+            with _publish_file(meta_path) as stream:
+                stream.write(json.dumps(dict(metadata), indent=2).encode("utf-8"))
         return BlobRef(
             backend="local",
             key=_normalise_key(key),
             uri=str(destination),
             content_type=content_type,
-            size_bytes=source.stat().st_size,
+            size_bytes=size,
             metadata=dict(metadata) if metadata else None,
         )
 
@@ -379,6 +410,7 @@ class LocalBlobStore:
         return self._resolve_path(key).exists()
 
     def delete(self, key: str) -> None:
+        _require_mutable_key(key)
         path = self._resolve_path(key)
         if path.exists():
             path.unlink()
@@ -396,6 +428,8 @@ class LocalBlobStore:
         keys: list[str] = []
         for path in base.rglob("*"):
             if not path.is_file():
+                continue
+            if path.name.startswith(".von-upload-") and path.name.endswith(".tmp"):
                 continue
             if path.name.endswith(".meta.json"):
                 continue
@@ -690,6 +724,7 @@ class SwiftBlobStore:
         content_type: str | None = None,
         metadata: Mapping[str, str] | None = None,
     ) -> BlobRef:
+        _require_mutable_key(key)
         full_key = self._full_key(key)
 
         # openstacksdk supports both bytes and file-like objects.
@@ -721,6 +756,7 @@ class SwiftBlobStore:
         content_type: str | None = None,
         metadata: Mapping[str, str] | None = None,
     ) -> BlobRef:
+        _require_mutable_key(key)
         source = Path(path)
         full_key = self._full_key(key)
         try:
@@ -788,6 +824,7 @@ class SwiftBlobStore:
         return obj is not None
 
     def delete(self, key: str) -> None:
+        _require_mutable_key(key)
         full_key = self._full_key(key)
         try:
             self._conn.object_store.delete_object(
@@ -940,6 +977,7 @@ class S3BlobStore:
         content_type: str | None = None,
         metadata: Mapping[str, str] | None = None,
     ) -> BlobRef:
+        _require_mutable_key(key)
         full_key = self._full_key(key)
         put_kwargs: dict[str, Any] = {
             "Bucket": self._bucket,
@@ -970,6 +1008,7 @@ class S3BlobStore:
         content_type: str | None = None,
         metadata: Mapping[str, str] | None = None,
     ) -> BlobRef:
+        _require_mutable_key(key)
         source = Path(path)
         full_key = self._full_key(key)
         extra_args: dict[str, Any] = {}
@@ -1061,6 +1100,7 @@ class S3BlobStore:
         return True
 
     def delete(self, key: str) -> None:
+        _require_mutable_key(key)
         full_key = self._full_key(key)
         self._client.delete_object(Bucket=self._bucket, Key=full_key)
 
@@ -1115,6 +1155,10 @@ class FailoverBlobStore:
         self._primary_name = primary_name
         self._secondary_name = secondary_name
         self._failed_over = False
+
+    @property
+    def routes(self) -> tuple[BlobStore, BlobStore]:
+        return self._primary, self._secondary
 
     def _should_fail_over(self, exc: Exception) -> bool:
         message = str(exc).strip().lower()

@@ -18,6 +18,7 @@ from pymongo.errors import PyMongoError
 
 from ..db.mongo_setup import get_application_settings_collection
 from . import chat_history_service
+from .namespace_service import derive_namespace_for_actor
 from .opaque_cursor_service import (
     OpaqueCursorError,
     decode_opaque_cursor,
@@ -835,7 +836,7 @@ def list_actor_conversations(
             )
 
         requested_org = _normalise_concept_id(organisation_concept_id)
-        authorised: list[tuple[Mapping[str, Any], str, str, str | None]] = []
+        authorised: list[tuple[Mapping[str, Any], str, str, str]] = []
         for invite in invite_page.get("invites", []):
             if not isinstance(invite, Mapping):
                 shared_summary_page_complete = False
@@ -843,11 +844,9 @@ def list_actor_conversations(
             invite_org = _normalise_concept_id(
                 invite.get("organisation_concept_id")
             )
-            if requested_org and invite_org and requested_org != invite_org:
+            if not invite_org or (requested_org and requested_org != invite_org):
                 continue
-            if invite_org and (
-                membership_org_ids is None or invite_org not in membership_org_ids
-            ):
+            if membership_org_ids is None or invite_org not in membership_org_ids:
                 warnings.append("shared_conversation_membership_required")
                 continue
             session_id = str(invite.get("session_id") or "").strip()
@@ -869,9 +868,11 @@ def list_actor_conversations(
                     f"shared_conversation_owner_unresolved:{session_id}"
                 )
                 continue
-            owner_namespace = chat_history_service.resolve_chat_history_namespace(
-                owner_id
-            )
+            # A grant belongs to one workspace. Personal is not a wildcard.
+            owner_namespace = derive_namespace_for_actor(owner_id, invite_org)
+            actor_namespace = derive_namespace_for_actor(actor, invite_org)
+            if not owner_namespace or not actor_namespace or namespace != actor_namespace:
+                continue
             authorised.append((invite, session_id, owner_id, owner_namespace))
 
         shared_summaries: dict[tuple[str, str], Mapping[str, Any]] = {}
@@ -892,16 +893,24 @@ def list_actor_conversations(
         shared_rows: list[dict[str, Any]] = []
         for invite, session_id, owner_id, owner_namespace in authorised:
             summary = shared_summaries.get((owner_id, session_id))
-            if not isinstance(summary, Mapping):
-                shared_summary_page_complete = False
-                warnings.append(
-                    f"shared_conversation_summary_missing:{session_id}"
+            # A stale invitation cannot follow a conversation to another home.
+            # Older summaries can omit the org field, but must bind the namespace.
+            if (
+                not isinstance(summary, Mapping)
+                or summary.get("namespace") != owner_namespace
+                or (
+                    summary.get("organisation_concept_id") is not None
+                    and _normalise_concept_id(summary["organisation_concept_id"])
+                    != _normalise_concept_id(invite.get("organisation_concept_id"))
                 )
+            ):
+                shared_summary_page_complete = False
+                warnings.append("shared_conversation_summary_unavailable")
                 continue
             row = dict(summary)
             row.update(
                 {
-                    "namespace": row.get("namespace") or owner_namespace,
+                    "namespace": owner_namespace,
                     "organisation_concept_id": row.get("organisation_concept_id")
                     or invite.get("organisation_concept_id"),
                     "shared_with_me": True,

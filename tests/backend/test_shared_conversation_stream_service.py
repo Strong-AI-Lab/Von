@@ -313,7 +313,7 @@ class TestSharedConversationStreamRoute:
     def test_stream_requires_authentication(self, app_client, monkeypatch):
         _, client = app_client
         monkeypatch.setattr(
-            "src.backend.security.access_control.get_effective_user_concept_id",
+            "src.backend.security.access_control.get_authenticated_user_concept_id",
             lambda: None,
         )
 
@@ -325,7 +325,7 @@ class TestSharedConversationStreamRoute:
     def test_stream_rejects_unauthorised_user(self, app_client, monkeypatch):
         _, client = app_client
         monkeypatch.setattr(
-            "src.backend.security.access_control.get_effective_user_concept_id",
+            "src.backend.security.access_control.get_authenticated_user_concept_id",
             lambda: "#V#user_a",
         )
         monkeypatch.setattr(
@@ -345,7 +345,7 @@ class TestSharedConversationStreamRoute:
     def test_stream_allows_owner(self, app_client, monkeypatch):
         _, client = app_client
         monkeypatch.setattr(
-            "src.backend.security.access_control.get_effective_user_concept_id",
+            "src.backend.security.access_control.get_authenticated_user_concept_id",
             lambda: "#V#owner",
         )
         monkeypatch.setattr(

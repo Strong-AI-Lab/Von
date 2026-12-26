@@ -147,6 +147,7 @@ def fetch_crossref_doi_metadata(
     try:
         response = client.get(
             api_url,
+            allow_redirects=False,
             headers={
                 "Accept": "application/json",
                 "User-Agent": _CROSSREF_USER_AGENT,

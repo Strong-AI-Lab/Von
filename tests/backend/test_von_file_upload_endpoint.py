@@ -62,7 +62,10 @@ def app(monkeypatch):
 
     # Avoid touching the database: keep an in-memory concept table.
     concept_docs: dict[str, dict[str, Any]] = {
-        "#V#computer_file_copy": {"concept_id": "#V#computer_file_copy"},
+        "#V#computer_file_copy": {
+            "concept_id": "#V#computer_file_copy",
+            "relationships": {"is_a_type_of": ["#V#thing"]},
+        },
         "#V#store_of_information": {"concept_id": "#V#store_of_information"},
     }
 
@@ -190,13 +193,16 @@ def app(monkeypatch):
 
     history_calls = []
 
-    def fake_add_message_to_history(user_id, session_id, message, llm_debug_data=None):
+    def fake_add_message_to_history(
+        user_id, session_id, message, llm_debug_data=None, **scope
+    ):
         history_calls.append(
             {
                 "user_id": user_id,
                 "session_id": session_id,
                 "message": message,
                 "llm_debug_data": llm_debug_data,
+                "scope": scope,
             }
         )
 
@@ -223,6 +229,7 @@ def app(monkeypatch):
         fake_maybe_launch_file_copy_uploaded_workflow,
     )
 
+    flask_app.config["TEST_TEXT_VALUES"] = text_values
     flask_app.config["TEST_FAKE_STORE"] = fake_store
     flask_app.config["TEST_CREATED"] = created
     flask_app.config["TEST_UPSERTS"] = upserts
@@ -457,12 +464,31 @@ def test_preview_recoverable_outcomes(app, filename, payload, status, message):
     ).get_json()["uploaded"]
     if not payload:
         store = app.config["TEST_FAKE_STORE"]
+        # Empty historical files have matching metadata. A truncated upload does not.
         store._bytes_by_key[store.last_put["key"]] = b""
+        values = app.config["TEST_TEXT_VALUES"]
+        values[(uploaded["concept_id"], "#V#has_sha256")] = [hashlib.sha256(b"").hexdigest()]
+        values[(uploaded["concept_id"], "#V#has_size_bytes")] = ["0"]
     encoded = urllib.parse.quote(uploaded["concept_id"], safe="")
     response = client.get(f"/von/api/files/{encoded}/preview")
     assert response.status_code == status
     assert message in response.data
     assert b"Download original" in response.data
+
+
+@pytest.mark.parametrize("replacement", [b"", b"b"])
+def test_changed_bytes_do_not_preview_or_download(app, replacement):
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["user_concept_id"] = "#V#user"
+    uploaded = client.post(
+        "/von/api/files/upload", data={"file": (io.BytesIO(b"a"), "file.md")}
+    ).get_json()["uploaded"]
+    store = app.config["TEST_FAKE_STORE"]
+    store._bytes_by_key[store.last_put["key"]] = replacement
+    encoded = urllib.parse.quote(uploaded["concept_id"], safe="")
+    for action in ("preview", "download"):
+        assert client.get(f"/von/api/files/{encoded}/{action}").status_code == 404
 
 
 def test_upload_returns_error_when_blob_store_initialisation_fails(app, monkeypatch):
@@ -598,3 +624,125 @@ def test_file_copy_delete_reports_blob_failure_without_deleting_concept(
 
     concept_docs = app.config["TEST_CONCEPT_DOCS"]
     assert concept_id in concept_docs
+
+
+def test_private_attachments_require_bound_actor(app, monkeypatch):
+    """A valid person identifier alone must never grant attachment access."""
+    from src.backend.security import access_control
+
+    owner = app.test_client()
+    with owner.session_transaction() as state:
+        state["user_concept_id"] = "#V#reader"
+    payload = b"# Draft observations"
+    result = owner.post(
+        "/von/api/files/upload",
+        data={"file": (io.BytesIO(payload), "paper.md")},
+    )
+    assert result.status_code == 200
+    identifier = urllib.parse.quote(result.json["uploaded"]["concept_id"], safe="")
+    path = f"/von/api/files/{identifier}"
+    guest = app.test_client()
+    lookups = []
+
+    def validate(candidate):
+        lookups.append(candidate)
+        return candidate if candidate == "#V#reader" else None
+
+    monkeypatch.setattr(access_control, "_validate_person_concept", validate)
+    for header in ("X-User-Client-ID", "X-User-Concept-ID"):
+        headers = {header: "#V#reader"}
+        for location in (
+            path + "/download",
+            path + "/preview",
+            "/von/api/images/example/original",
+        ):
+            response = guest.get(location, headers=headers)
+            assert response.status_code == 401
+            assert payload not in response.data
+        for suffix in ("", "/chunk"):
+            source = "/von/api/otter-archive/artifacts/fixture" + suffix
+            assert guest.get(source, headers=headers).status_code == 404
+        for upload in ("/von/api/files/upload", "/von/api/images/upload"):
+            assert guest.post(upload, headers=headers).status_code == 401
+        assert (
+            guest.delete(
+                path, json={"confirm_phrase": "DELETE FILE"}, headers=headers
+            ).status_code
+            == 401
+        )
+    assert lookups == []
+    assert owner.get(path + "/download").data == payload
+
+    peer = app.test_client()
+    with peer.session_transaction() as state:
+        state["user_concept_id"] = "#V#peer"
+    for suffix in ("/download", "/preview"):
+        hidden = peer.get(path + suffix, headers={"X-User-Concept-ID": "#V#reader"})
+        missing = peer.get("/von/api/files/missing" + suffix)
+        assert hidden.status_code == missing.status_code == 404
+        assert hidden.json == missing.json
+
+
+def test_upload_uses_window_scope_before_any_blob_write(
+    app, isolated_window_session_db, monkeypatch
+):
+    import mongomock
+
+    from src.backend.db.mongo_client import get_db
+    from src.backend.services import shared_conversation_service as shares
+    from src.backend.services import window_session_context_service as windows
+
+    assert isinstance(get_db().client, mongomock.MongoClient)
+    owner = "#V#reader"
+    client = app.test_client()
+    with client.session_transaction() as state:
+        state.update(
+            user_concept_id=owner,
+            session_id="other",
+            organisation_concept_id="#V#lab",
+            namespace="#V#reader@lab",
+            role_in_org="member",
+        )
+
+    def upload(window):
+        return client.post(
+            "/von/api/files/upload",
+            headers={"X-Von-Window-Session": window},
+            data={
+                "file": (io.BytesIO(b"synthetic"), "research.txt"),
+                "session_id": "other",
+            },
+        )
+
+    windows.clear_window_organisation("peer-tab", "#V#peer", "#V#peer")
+    assert upload("peer-tab").status_code == upload("unknown-tab").status_code == 409
+    windows.clear_window_organisation("reader-tab", owner, owner)
+    windows.set_window_chat_session("reader-tab", "reading", owner)
+    invitation = shares.create_invite(
+        session_id="reading",
+        inviter_user_id=owner,
+        invitee_user_id="#V#peer",
+        organisation_concept_id="#V#lab",
+    )["invite"]
+    assert upload("reader-tab").status_code == 409
+    shares.respond_to_invite(
+        invite_id=invitation["invite_id"], user_concept_id="#V#peer", action="accept"
+    )
+    assert upload("reader-tab").status_code == 409
+    windows.set_window_chat_session("reader-tab", "private", owner)
+    with monkeypatch.context() as context:
+        context.setattr(shares, "_get_collection", lambda: None)
+        assert upload("reader-tab").status_code == 503
+    assert app.config["TEST_FAKE_STORE"].last_put is None
+    assert app.config["TEST_CREATED"] == []
+    assert upload("reader-tab").status_code == 200
+    assert (
+        app.config["TEST_WORKFLOW_LAUNCH_CALLS"][0]["organisation_concept_id"] is None
+    )
+    calls = app.config["TEST_HISTORY_CALLS"]
+    assert len(calls) == 2
+    for call in calls:
+        assert call["session_id"] == "private"
+        scope = call["scope"]
+        assert scope["namespace"] == owner and scope["organisation_concept_id"] is None
+        assert scope["role_in_org"] is None and not scope["use_session_defaults"]

@@ -123,7 +123,7 @@ def _canonical_report(*, draft: str = "Everything worked.") -> str:
 
 def _authenticate(monkeypatch, *, user_id: str) -> None:
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: user_id,
     )
 
@@ -163,7 +163,7 @@ def test_backfill_spoken_generates_and_persists_presenter_channels(
         lambda *args, **kwargs: "test-model",
     )
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: user_id,
     )
     monkeypatch.setattr(

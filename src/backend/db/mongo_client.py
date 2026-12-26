@@ -1695,6 +1695,8 @@ def get_db() -> Database | None:
     Establishes a connection to the MongoDB database if one doesn't exist,
     and returns the database instance.
     """
+    from .shared_store import HOME_ENV, admit
+
     global _mongo_client_mock
     db_name = get_configured_database_name()
     assert_safe_database_name_for_pytest(db_name)
@@ -1707,7 +1709,8 @@ def get_db() -> Database | None:
                     "VON_USE_MOCK_DB is enabled but mongomock is unavailable"
                 )
             _mongo_client_mock = mongomock.MongoClient()
-        return _mongo_client_mock[db_name]
+        db = _mongo_client_mock[db_name]
+        return admit(db) if HOME_ENV in os.environ else db
 
     client = _mongo_client_real
     if client is not None:
@@ -1716,7 +1719,8 @@ def get_db() -> Database | None:
     if client is None:
         client = _get_or_connect_real_client()
     if client is not None:
-        return client[db_name]
+        db = client[db_name]
+        return admit(db) if isinstance(db, Database) or HOME_ENV in os.environ else db
     return None
 
 

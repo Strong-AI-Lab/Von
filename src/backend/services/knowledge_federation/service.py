@@ -49,18 +49,26 @@ def search(
     Origin-local identifiers are never implicitly resolved as local identities.
     """
     from ...security.access_control import (
+        get_authenticated_user_concept_id,
         get_effective_organisation_concept_id,
-        get_effective_user_concept_id,
     )
 
     config = load_config() if config is None else config
     if not 1 <= limit <= 200 or len(query) > 2000 or not 0 <= offset <= 20000:
         raise ValueError("federation query/limit outside bound")
+    from .. import shared_conversation_transactions as transactions
+    from ..organisation_membership_service import is_user_member_of_organisation
+    from .continuity import current_snapshot, source_org
+
+    shared = transactions.enabled()
     audiences = {"public"}
-    user, org = get_effective_user_concept_id(), get_effective_organisation_concept_id()
+    user, org = (
+        get_authenticated_user_concept_id(),
+        get_effective_organisation_concept_id(),
+    )
     if user:
         audiences.add(f"user:{user}")
-        if org:
+        if org and (not shared or is_user_member_of_organisation(user, org)):
             audiences.add(f"org:{org}")
     rows, coverage = [], []
     if not config.get("imports"):
@@ -74,6 +82,8 @@ def search(
     db = database() if db is None else db
     terms = query.casefold().split()
     for origin, settings in config["imports"].items():
+        if federated_id and not federated_id.startswith(origin + "/"):
+            continue
         if settings.get("enabled") is not True:
             continue
         allowed = {
@@ -100,10 +110,35 @@ def search(
         # observation. Public background remains readable but labelled stale.
         if stale:
             visible = [r for r in visible if r["audience"] == "public"]
+        state = "stale" if stale else "current"
+        if shared and any(row["audience"] != "public" for row in visible):
+            verified = current_snapshot(config, origin, snapshot)
+            # The round trip can span a membership change, workspace switch,
+            # lease expiry or replacement of the local replica.
+            if (
+                not verified
+                or user != get_authenticated_user_concept_id()
+                or org != get_effective_organisation_concept_id()
+                or (org and not is_user_member_of_organisation(user, org))
+                or (
+                    datetime.now(UTC) - datetime.fromisoformat(snapshot["checked_at"])
+                ).total_seconds()
+                > settings.get("max_age_seconds", 3600)
+                or not db[REPLICAS].find_one(
+                    {
+                        "_id": origin,
+                        "digest": snapshot["digest"],
+                        "generation": snapshot["generation"],
+                    },
+                    {"_id": 1},
+                )
+            ):
+                visible = [row for row in visible if row["audience"] == "public"]
+                state = "private_unverified"
         coverage.append(
             {
                 "origin": origin,
-                "state": "stale" if stale else "current",
+                "state": state,
                 "source_checked_at": snapshot["checked_at"],
                 "received_at": snapshot["received_at"],
                 "coverage": "configured_native_scopes_and_explicit_selections",
@@ -111,6 +146,24 @@ def search(
             }
         )
         for record in visible:
+            if record["kind"] == "conversation":
+                claim = record["claim"]
+                try:
+                    source = source_org(claim["user_id"], claim["namespace"])
+                except ValueError:
+                    continue
+                if source is None:
+                    if org is not None:
+                        continue
+                else:
+                    required = settings["audience_map"].get("org:" + source)
+                    if (
+                        not org
+                        or required != "org:" + org
+                        or required not in audiences
+                        or "org:" + source not in allowed
+                    ):
+                        continue
             if federated_id and federated_id != f"{origin}/{record['id']}":
                 continue
             if kind and kind != record["kind"]:

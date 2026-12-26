@@ -13,6 +13,9 @@ import secrets
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
+from ...security.visibility_predicates import supported_concept_scope
+from .. import indexed_history
+from .. import shared_conversation_transactions as transactions
 from .protocol import MAX_RECORDS, digest, encode, key, now, peer_config, sign
 from .source import portable
 
@@ -60,6 +63,9 @@ def file_audience(document, settings):
         SPECIFIC_TO_USER_PREDICATES,
     )
 
+    # A single audience cannot express a compound or unknown access policy.
+    if "access_scope" in document:
+        return None
     attrs = document.get("attributes") or {}
     if attrs.get("source_system") == "von_federation" or attrs.get(
         "conversation_image"
@@ -171,6 +177,45 @@ def conversation_scopes(settings):
     return scopes
 
 
+def source_org(user, namespace):
+    """Recognise Personal and the two supported historical org spellings."""
+    from ..namespace_service import derive_namespace_for_actor
+
+    if namespace == user:
+        return None
+    if not valid_owner_namespace(user, namespace):
+        raise ValueError("invalid conversation namespace")
+    suffix = namespace[len(user) + 1 :].removeprefix("#V#")
+    org = "#V#" + suffix
+    if not suffix or derive_namespace_for_actor(user, org) != user + "@" + suffix:
+        raise ValueError("invalid organisation namespace")
+    return org
+
+
+def conversation_available(document, scope):
+    if (
+        not document
+        or document.get("trashed")
+        or document.get("trashed_at") is not None
+    ):
+        return False
+    try:
+        user = scope["user_id"]
+        org = source_org(user, scope["namespace"])
+        if document.get("organisation_concept_id") not in (None, org):
+            return False
+        if org and transactions.enabled():
+            from ..organisation_membership_service import is_user_member_of_organisation
+
+            return is_user_member_of_organisation(user, org)
+        return True
+    except ValueError:
+        return False
+
+
+_SCOPE_FIELDS = {"organisation_concept_id": 1, "trashed": 1, "trashed_at": 1}
+
+
 def conversation_record(document, scope):
     source_id = document.get("session_id")
     if not isinstance(source_id, str) or not source_id:
@@ -214,9 +259,11 @@ def collect_catalogue(db, settings):
     if queries:
         query = {"$or": queries}
         projection = {
+            **indexed_history.FIELDS,
             "session_id": 1,
             "user_id": 1,
             "namespace": 1,
+            **_SCOPE_FIELDS,
             "session_name": 1,
             "updated_at": 1,
             "history": {"$slice": [{"$ifNull": ["$history", []]}, -2]},
@@ -229,9 +276,11 @@ def collect_catalogue(db, settings):
                     {"$project": projection},
                     {
                         "$project": {
+                            **indexed_history.FIELDS,
                             "session_id": 1,
                             "user_id": 1,
                             "namespace": 1,
+                            **_SCOPE_FIELDS,
                             "session_name": 1,
                             "updated_at": 1,
                             "history.role": 1,
@@ -248,17 +297,25 @@ def collect_catalogue(db, settings):
                 "user_id": document.get("user_id"),
                 "namespace": document.get("namespace"),
             }
-            if not valid_owner_namespace(scope["user_id"], scope["namespace"]):
+            if not conversation_available(document, scope):
                 continue
+            document = indexed_history.read_window(
+                db["chat_history"],
+                {**scope, "session_id": document.get("session_id")},
+                document,
+                tail=2,
+                debug=False,
+            )
             record = conversation_record(document, scope)
             if record:
                 result.append(record)
     if subscriptions(settings, "file_audiences"):
         # The indexed blob metadata projection avoids fetching binary contents.
         for document in db["concepts"].find(
-            {"attributes.blob_key": {"$exists": True}},
+            {"attributes.blob_key": {"$exists": True}, **supported_concept_scope()},
             {
                 "concept_id": 1,
+                "access_scope": 1,
                 "attributes.blob_key": 1,
                 "attributes.sha256": 1,
                 "attributes.size_bytes": 1,
@@ -315,6 +372,18 @@ def serve_content(config, peer, request, *, db):
     """
     settings = peer_config(config, "exports", peer)
     snapshot = db["knowledge_federation_exports"].find_one({"_id": peer}) or {}
+    if "verify_snapshot" in request:
+        from .source import stable_records
+
+        # A read-only check of the exact admitted projection. Never update the
+        # export head or refresh the recipient's lease by reading the cache.
+        expected = request["verify_snapshot"]
+        matches = bool(
+            expected
+            and expected == snapshot.get("digest")
+            and expected == digest(stable_records(db, config, peer))
+        )
+        return _reply(config, peer, request, settings, {"current": matches})
     record = next(
         (r for r in snapshot.get("records", []) if r["id"] == request.get("id")), None
     )
@@ -330,11 +399,23 @@ def serve_content(config, peer, request, *, db):
             "user_id"
         ] not in conversation_users(settings):
             raise PermissionError("conversation subscription withdrawn")
+        query = {**scope, "session_id": claim["source_id"]}
         document = db["chat_history"].find_one(
-            {**scope, "session_id": claim["source_id"]},
-            {"history.role": 1, "history.content": 1},
+            query,
+            {
+                **indexed_history.FIELDS,
+                **_SCOPE_FIELDS,
+                "history.role": 1,
+                "history.content": 1,
+            },
         )
-        if not document:
+        document = indexed_history.read_window(
+            db["chat_history"],
+            query,
+            document,
+            debug=False,
+        )
+        if not conversation_available(document, scope):
             raise PermissionError("conversation withdrawn")
         text = "\n\n".join(
             m["role"] + ": " + m["content"]
@@ -361,7 +442,9 @@ def serve_content(config, peer, request, *, db):
             "total_chars": len(text),
         }
     elif record["kind"] == "file_manifest":
-        document = db["concepts"].find_one({"concept_id": claim["source_id"]})
+        document = db["concepts"].find_one(
+            {"concept_id": claim["source_id"], **supported_concept_scope()}
+        )
         current = file_record(document, settings) if document else None
         if not current or digest(current) != digest(record):
             raise PermissionError(
@@ -401,6 +484,10 @@ def serve_content(config, peer, request, *, db):
         }
     else:
         raise ValueError("record has no retrievable content")
+    return _reply(config, peer, request, settings, body)
+
+
+def _reply(config, peer, request, settings, body):
     return sign(
         {
             "schema_version": "von_federation_content.v1",
@@ -417,7 +504,6 @@ def serve_content(config, peer, request, *, db):
 def fetch_content(federated_id, *, offset=0, content_digest=None, config=None, db=None):
     from .protocol import load_config
     from .service import database, search
-    from .transport import remote
 
     live_config = config is None
     config = load_config() if live_config else config
@@ -439,6 +525,21 @@ def fetch_content(federated_id, *, offset=0, content_digest=None, config=None, d
         "content_digest": content_digest,
         "nonce": secrets.token_hex(16),
     }
+    body = _request_content(config, origin, request)
+    # Admission might have been revoked while the remote transfer was running.
+    current = search(
+        federated_id=federated_id,
+        config=load_config() if live_config else config,
+        db=db,
+    )
+    if current["results"] != [record]:
+        raise PermissionError("content read authority expired")
+    return record, body
+
+
+def _request_content(config, origin, request):
+    from .transport import remote
+
     envelope = remote(config, origin, "content", request)
     payload = envelope.get("payload", {})
     settings = peer_config(config, "imports", origin)
@@ -458,15 +559,23 @@ def fetch_content(federated_id, *, offset=0, content_digest=None, config=None, d
         > 300
     ):
         raise PermissionError("content response binding/freshness mismatch")
-    # Admission might have been revoked while the remote transfer was running.
-    current = search(
-        federated_id=federated_id,
-        config=load_config() if live_config else config,
-        db=db,
-    )
-    if not current["results"]:
-        raise PermissionError("content read authority expired")
-    return record, payload["body"]
+    return payload["body"]
+
+
+def current_snapshot(config, origin, snapshot):
+    """Do not serve private cached text after withdrawal or loss of contact."""
+    if digest(snapshot["records"]) != snapshot["digest"]:
+        return False
+    try:
+        reply = _request_content(
+            config,
+            origin,
+            {"verify_snapshot": snapshot["digest"], "nonce": secrets.token_hex(16)},
+        )
+        return reply.get("current") is True
+    except Exception:  # noqa: BLE001 - fail closed for every transport failure
+        # An unavailable or unauthenticated peer does not prevent public reads.
+        return False
 
 
 def read_conversation(federated_id, *, offset=0, content_digest=None):
@@ -485,10 +594,10 @@ def read_conversation(federated_id, *, offset=0, content_digest=None):
 
 
 def import_file(federated_id):
-    from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
     from ..computer_file_copy_service import import_bytes_file_copy
 
-    user = get_effective_user_concept_id()
+    user = get_authenticated_user_concept_id()
     if not user:
         raise PermissionError("file materialisation requires a trusted user")
     record, body = fetch_content(federated_id)

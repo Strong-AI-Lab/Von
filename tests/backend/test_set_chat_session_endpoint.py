@@ -506,6 +506,7 @@ def test_shared_history_paging_keeps_structured_blob_content(monkeypatch, app_cl
             "role": "assistant",
             "content": blob_ref,
             "author_user_id": "#V#owner",
+            "contribution_timestamp": "2026-09-02T12:00:01+00:00",
             "timestamp": "2026-09-02T12:00:01Z",
             "history_location": {
                 "session_id": "shared-session",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import os
 import re
 import tempfile
 import uuid
@@ -192,6 +193,47 @@ def _file_copy_visible_to_actor(
 
 def _now_utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+FILE_COPY_TYPE_ID = "#V#computer_file_copy"
+
+
+class FileCopyTypeUnavailable(RuntimeError):
+    """A private upload cannot provision or repair its global prerequisite."""
+
+
+def read_upload_type(identifier: str = FILE_COPY_TYPE_ID) -> dict | None:
+    """Inspect one fixed setup prerequisite without relying on the uploader's view."""
+    from ..db.repositories.concepts_repository import ConceptsRepository
+    from ..security.access_control import bypass_access_control
+    from ..security.visibility_predicates import (
+        SPECIFIC_TO_ORG_PREDICATES_READ,
+        SPECIFIC_TO_USER_PREDICATES,
+    )
+    from ..vontology.utils_vontology import THING_PRIMARY_ID, is_type
+
+    if identifier not in (FILE_COPY_TYPE_ID, "#V#store_of_information", THING_PRIMARY_ID):
+        raise ValueError("Unexpected upload prerequisite")
+    with bypass_access_control():
+        doc = ConceptsRepository.find_one({"concept_id": identifier})
+    if doc is None:
+        return None
+    rel = doc.get("relationships", {})
+    restrictions = (*SPECIFIC_TO_USER_PREDICATES, *SPECIFIC_TO_ORG_PREDICATES_READ)
+    if (
+        not isinstance(rel, dict)
+        or not is_type(doc)
+        or rel.get("is_an_instance_of")
+        or rel.get("#V#is_an_instance_of")
+        or any(rel.get(key) for key in restrictions)
+    ):
+        raise FileCopyTypeUnavailable(identifier)
+    return doc
+
+
+def require_upload_type() -> None:
+    if not read_upload_type():
+        raise FileCopyTypeUnavailable(FILE_COPY_TYPE_ID)
 
 
 def ensure_computer_file_copy_type_exists(*, logger: Any | None = None) -> None:
@@ -435,6 +477,7 @@ def create_computer_file_copy_instance(
     visibility_scope_mode: str | None = None,
     metadata_in_attributes: bool = False,
     maintain_relationship_inverses: bool = True,
+    allow_type_creation: bool = True,
     metadata: Mapping[str, Any] | None = None,
     logger: Any | None = None,
 ) -> ComputerFileCopyRecord:
@@ -445,7 +488,12 @@ def create_computer_file_copy_instance(
     into attributes as the authoritative metadata, avoiding duplicate text writes.
     """
 
-    if type_concept_id == "#V#computer_file_copy":
+    if not allow_type_creation:
+        # Recheck at registration as well as before blob storage.
+        if type_concept_id != FILE_COPY_TYPE_ID:
+            raise ValueError("Only the base upload type can be pre-provisioned")
+        require_upload_type()
+    elif type_concept_id == FILE_COPY_TYPE_ID:
         ensure_computer_file_copy_type_exists(logger=logger)
     elif type_concept_id == "#V#arxiv_pdf_file":
         ensure_arxiv_pdf_file_type_exists(logger=logger)
@@ -484,6 +532,7 @@ def create_computer_file_copy_instance(
     from .text_value_service import upsert_text_for_concept
 
     attributes: dict[str, Any] = {
+        **(metadata or {}),
         "sha256": sha256,
         "size_bytes": size_bytes,
         "content_type": content_type,
@@ -492,8 +541,6 @@ def create_computer_file_copy_instance(
         "blob_uri": blob_uri,
         "uploaded_at": uploaded_at,
     }
-    if metadata:
-        attributes.update(dict(metadata))
     attributes["user_concept_id"] = effective_user_concept_id
     if effective_organisation_concept_id:
         attributes["organisation_concept_id"] = effective_organisation_concept_id
@@ -825,6 +872,12 @@ def fetch_file_copy_bytes(
             )
         return {"success": False, "error": "not_found"}
 
+    from ..db.shared_store import HOME_ENV
+
+    attrs = concept_doc.get("attributes") or {}
+    if attrs.get("file_copy_metadata_storage") not in (None, "attributes.v1"):
+        return {"success": False, "error": "unsupported_file_format"}
+
     info = resolve_file_copy_blob_info(
         file_copy_concept_id=file_copy_concept_id,
         concept_doc=concept_doc,
@@ -882,6 +935,21 @@ def fetch_file_copy_bytes(
             "size_bytes": len(data_bytes),
             "max_bytes": max_bytes,
         }
+
+    # Verify the authorised record, never a filename or a writer-local URI.
+    # Older text-backed records can predate checksums. When both forms exist
+    # the canonical text takes precedence, as for the other file metadata.
+    expected = attrs.get("sha256")
+    if attrs.get("file_copy_metadata_storage") != "attributes.v1":
+        expected = _first_text_value(info.concept_id, "#V#has_sha256") or expected
+    size = info.size_bytes if info.size_bytes is not None else attrs.get("size_bytes")
+    if size is not None and (isinstance(size, bool) or size != len(data_bytes)):
+        return {"success": False, "error": "blob_integrity_failed"}
+    if (expected is not None or HOME_ENV in os.environ) and (
+        not isinstance(expected, str)
+        or hashlib.sha256(data_bytes).hexdigest() != expected.strip().lower()
+    ):
+        return {"success": False, "error": "blob_integrity_failed"}
 
     return {
         "success": True,

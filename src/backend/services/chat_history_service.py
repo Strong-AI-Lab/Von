@@ -19,6 +19,7 @@ from pymongo.read_preferences import ReadPreference
 from ..db.mongo_client import get_db
 from ..db.transient_errors import is_transient_mongo_error
 from ..models.chat_history_model import chat_history_collection_name
+from . import indexed_history
 from .turn_execution_record_service import (
     build_turn_execution_record,
     infer_turn_execution_workflow_routing_from_debug,
@@ -291,8 +292,12 @@ def find_chat_history_document_for_read(
     query: Dict[str, Any],
     projection: Optional[Dict[str, Any]] = None,
 ):
-    """Run an observed read-only find_one against chat_history."""
-    return _read_find_one(chat_history_coll, query, projection)
+    """Read the session selected for a window, including history on request."""
+    if projection is not None and projection.get("history") != 1:
+        return _read_find_one(chat_history_coll, query, projection)
+    fields = {**projection, **indexed_history.FIELDS} if projection else None
+    doc = _read_find_one(chat_history_coll, query, fields)
+    return indexed_history.read_window(chat_history_coll, query, doc)
 
 
 def _current_chat_history_read_circuit_remaining_seconds() -> float:
@@ -1539,11 +1544,12 @@ def build_chat_history_query(
 
 
 def _legacy_namespace_match_clauses(namespace: str) -> List[Dict[str, Any]]:
+    # Only embedded records predate explicit workspace ownership.
     return [
         {"namespace": namespace},
-        {"namespace": {"$exists": False}},
-        {"namespace": {"$eq": None}},
-        {"namespace": {"$in": ["", " "]}},
+        {**indexed_history.EMBEDDED, "namespace": {"$exists": False}},
+        {**indexed_history.EMBEDDED, "namespace": {"$eq": None}},
+        {**indexed_history.EMBEDDED, "namespace": {"$in": ["", " "]}},
     ]
 
 
@@ -1923,6 +1929,7 @@ def get_chat_history(
                 operation="get_chat_history.find_session",
             )
             if doc is not None:
+                doc = indexed_history.read_window(chat_history_coll, query, doc)
                 break
         _record_chat_history_read_success()
 
@@ -2075,7 +2082,7 @@ def get_chat_history_session_state(
                     {"$match": query},
                     {
                         "$project": {
-                            "_id": 0,
+                            **indexed_history.FIELDS,
                             "session_id": 1,
                             "history": _history_tail_projection_expr(
                                 history_tail_limit=history_tail_limit,
@@ -2116,7 +2123,7 @@ def get_chat_history_session_state(
                     doc = None
             if doc is None:
                 projection = {
-                    "_id": 0,
+                    **indexed_history.FIELDS,
                     "session_id": 1,
                     "conversation_situation": 1,
                     "conversation_observations": 1,
@@ -2140,6 +2147,10 @@ def get_chat_history_session_state(
                     operation="get_chat_history_session_state.find_session",
                 )
             if doc is not None:
+                if include_history:
+                    doc = indexed_history.read_window(
+                        chat_history_coll, query, doc, tail=history_tail_limit, debug=include_debug
+                    )
                 raw_history_length = doc.get("history_length")
                 if isinstance(raw_history_length, int):
                     history_length = raw_history_length
@@ -3170,6 +3181,7 @@ def get_chat_history_segments(
         doc = None
         projection = (
             {
+                **indexed_history.FIELDS,
                 "history": 1,
                 "session_name": 1,
                 "created_at": 1,
@@ -3200,6 +3212,7 @@ def get_chat_history_segments(
                     getattr(chat_history_coll, "aggregate")
                 ):
                     tail_projection = {
+                        **indexed_history.FIELDS,
                         "history": _history_tail_projection_expr(
                             history_tail_limit=history_tail_limit,
                             include_debug=include_debug,
@@ -3262,6 +3275,9 @@ def get_chat_history_segments(
                     operation="get_chat_history_segments.find_session",
                 )
             if doc is not None:
+                doc = indexed_history.read_window(
+                    chat_history_coll, query, doc, tail=history_tail_limit, debug=include_debug
+                )
                 break
         if not doc:
             _record_chat_history_read_success()
@@ -3367,6 +3383,7 @@ def find_chat_history_turn_position(
                 {"$match": query},
                 {
                     "$project": {
+                        **indexed_history.FIELDS,
                         "ids": {
                             "$map": {
                                 "input": _history_array_expr(),
@@ -3378,6 +3395,7 @@ def find_chat_history_turn_position(
                 },
                 {
                     "$project": {
+                        **indexed_history.FIELDS,
                         "position": {"$indexOfArray": ["$ids", turn_id]},
                         "matches": {
                             "$size": {
@@ -3394,6 +3412,8 @@ def find_chat_history_turn_position(
             operation="find_chat_history_turn_position.aggregate",
         )
         row = next(rows, None)
+        if isinstance(row, Mapping) and "transcript_format" in row:
+            return indexed_history.turn_position(collection, query, row, turn_id)
         if isinstance(row, Mapping):
             return (
                 row["position"]
@@ -3440,7 +3460,7 @@ def get_chat_history_transcript_page(
                 {"$match": query},
                 {
                     "$project": {
-                        "_id": 0,
+                        **indexed_history.FIELDS,
                         "session_id": 1,
                         "session_name": 1,
                         "created_at": 1,
@@ -3472,6 +3492,10 @@ def get_chat_history_transcript_page(
                 None,
             )
             if isinstance(document, Mapping):
+                document = indexed_history.read_window(
+                    collection, query, document, field="history_page",
+                    offset=offset, limit=safe_page_size, debug=False,
+                )
                 break
         _record_chat_history_read_success()
     except PyMongoError as exc:
@@ -4070,6 +4094,7 @@ def add_message_to_history(
     organisation_concept_id: Optional[str] = None,
     role_in_org: Optional[str] = None,
     skip_rag_indexing: bool = False,
+    use_session_defaults: bool = True,
 ) -> None:
     """
     Adds a message to the chat history for a specific user and session.
@@ -4082,6 +4107,8 @@ def add_message_to_history(
         broadcast_to_shared: If True, broadcast the turn to SSE subscribers.
             If None (default), auto-detect based on whether the session has subscribers.
         exclude_user_from_broadcast: User ID to exclude from broadcast (typically the author)
+        use_session_defaults: Disable for a fully resolved window scope, where
+            a null organisation means Personal even if another tab selected an org.
         skip_rag_indexing: When True, persist the turn without enqueuing best-effort
             chat-history RAG indexing. Useful for deterministic fixture seeding and
             other fast-path writes that should not wait on embeddings.
@@ -4100,7 +4127,7 @@ def add_message_to_history(
         # Get session context for organisation/role/namespace (best effort), then
         # apply any explicit call-site overrides so write and index paths stay aligned
         # with the request's effective namespace resolution.
-        session_context = get_session_context()
+        session_context = get_session_context() if use_session_defaults else {}
         effective_session_context = dict(session_context)
 
         if isinstance(namespace, str) and namespace.strip():
@@ -4222,15 +4249,37 @@ def add_message_to_history(
         if search_text is not None:
             push_fields["conversation_search_text"] = search_text
             push_fields["conversation_search_segments"] = search_segment
-        chat_history_coll.update_one(
-            {"user_id": user_id, "session_id": session_id},
-            {
-                "$push": push_fields,
-                "$set": set_fields,
-                "$setOnInsert": set_on_insert,
-            },
-            upsert=True,
+        identity = {"user_id": user_id, "session_id": session_id}
+        target = build_chat_history_query(**identity, namespace=ns)
+        # A format predicate on an upsert could create a parallel carrier.
+        # Try the ordinary embedded update first and only initialise a truly
+        # absent session. A different namespace must never be overwritten.
+        result = chat_history_coll.update_one(
+            {**target, **indexed_history.EMBEDDED},
+            {"$push": push_fields, "$set": set_fields},
         )
+        indexed = None
+        if not result.matched_count:
+            indexed = indexed_history.append(
+                chat_history_coll, target, stored_message, set_fields
+            )
+            if indexed is None:
+                initial = {**set_on_insert, **set_fields}
+                initial.update({key: [value] for key, value in push_fields.items()})
+                created = chat_history_coll.update_one(
+                    identity, {"$setOnInsert": initial}, upsert=True
+                )
+                if created.upserted_id is None:
+                    # Another first turn may have won the insert. Retry only
+                    # the guarded push, never the upsert or a committed write.
+                    raced = chat_history_coll.update_one(
+                        {**target, **indexed_history.EMBEDDED},
+                        {"$push": push_fields, "$set": set_fields},
+                    )
+                    if not raced.matched_count:
+                        raise indexed_history.HistoryConflict(
+                            "Session changed before first append"
+                        )
 
         logger.debug(
             f"Added message to history for user {user_id}, session {session_id}"
@@ -4296,7 +4345,7 @@ def add_message_to_history(
                     # Track indexing progress per chat session for status UI.
                     try:
                         chat_history_coll.update_one(
-                            {"user_id": user_id, "session_id": session_id},
+                            target,
                             {"$inc": {"rag_indexed_success": 1}},
                         )
                     except Exception:
@@ -4306,7 +4355,7 @@ def add_message_to_history(
                 logger.warning(f"Failed to index chat message to RAG: {e}")
                 try:
                     chat_history_coll.update_one(
-                        {"user_id": user_id, "session_id": session_id},
+                        target,
                         {"$inc": {"rag_indexed_failed": 1}},
                     )
                 except Exception:
@@ -4339,9 +4388,9 @@ def add_message_to_history(
                         namespace=ns,
                         include_legacy=True,
                     )
-                    history_length = None
-                    if hasattr(chat_history_coll, "aggregate") and callable(
-                        getattr(chat_history_coll, "aggregate")
+                    history_length = indexed[0] + 1 if indexed is not None else None
+                    if history_length is None and callable(
+                        getattr(chat_history_coll, "aggregate", None)
                     ):
                         try:
                             doc = next(
@@ -4484,11 +4533,22 @@ def append_message_to_history_once(
     append_query = dict(base_query)
     append_query["history.turn_id"] = {"$ne": turn_id.strip()}
     try:
+        indexed = indexed_history.append(
+            collection, base_query, stored_message, set_fields, once=True
+        )
+        if indexed is not None:
+            position, entry, created = indexed
+            return {
+                "matched": True, "appended": created, "duplicate": not created,
+                "turn_id": turn_id.strip(), "message": entry, "history_index": position,
+            }
         result = collection.update_one(
-            append_query,
+            {**append_query, **indexed_history.EMBEDDED},
             {"$push": push_fields, "$set": set_fields},
         )
-        doc = collection.find_one(base_query, {"history": 1})
+        doc = collection.find_one(base_query, {"history": 1, **indexed_history.FIELDS})
+        if doc and "transcript_format" in doc:
+            raise indexed_history.HistoryConflict("Transcript converted. Retry this turn ID.")
     except PyMongoError as exc:
         raise ChatHistoryServiceError(
             f"Could not append identified chat history turn: {exc}"
@@ -4556,7 +4616,9 @@ def set_chat_history_for_session(
     )
 
     try:
-        result = chat_history_coll.update_one(query, {"$set": set_fields})
+        result = chat_history_coll.update_one(
+            {**query, **indexed_history.EMBEDDED}, {"$set": set_fields}
+        )
         updated = bool(getattr(result, "modified_count", 0) > 0)
         matched = bool(getattr(result, "matched_count", 0) > 0)
         return {"updated": updated, "matched": matched}
@@ -4739,9 +4801,13 @@ def upsert_external_conversation_projection(
         {
             "session_name": 1,
             "history": 1,
+            "transcript_format": 1,
             EXTERNAL_CONVERSATION_IMPORT_FIELD: 1,
         },
     )
+
+    if existing and "transcript_format" in existing:
+        raise ChatHistoryServiceError("Cannot replace an indexed transcript by import.")
 
     def _event_fingerprint(entry: Mapping[str, Any]) -> str:
         timestamp = entry.get("timestamp")
@@ -5001,8 +5067,10 @@ def upsert_external_conversation_projection(
     query = dict(exact_query)
     upsert = existing is None
     if existing is None:
-        set_fields["history"] = prepared_history
+        # A concurrent creator may already have converted this session.
+        update = {"$setOnInsert": {**set_on_insert, **set_fields, "history": prepared_history}}
     else:
+        query.update(indexed_history.EMBEDDED)
         query[f"{EXTERNAL_CONVERSATION_IMPORT_FIELD}.package_sha256"] = (
             existing_manifest.get("package_sha256")
         )
@@ -5038,7 +5106,7 @@ def upsert_external_conversation_projection(
             f"Could not store external conversation projection: {exc}"
         ) from exc
     if not (
-        getattr(result, "matched_count", 0)
+        (not upsert and getattr(result, "matched_count", 0))
         or getattr(result, "upserted_id", None) is not None
     ):
         if _concurrency_attempt < 2:
@@ -5113,8 +5181,13 @@ def add_reset_marker_to_history(user_id: str, session_id: str) -> None:
             "timestamp": datetime.now(timezone.utc),
         }
 
+        target = {"user_id": user_id, "session_id": session_id}
+        if indexed_history.append(
+            chat_history_coll, target, reset_marker, {"updated_at": reset_marker["timestamp"]}
+        ) is not None:
+            return
         result = chat_history_coll.update_one(
-            {"user_id": user_id, "session_id": session_id},
+            {**target, **indexed_history.EMBEDDED},
             {
                 "$push": {"history": reset_marker},
                 "$set": {"updated_at": datetime.now(timezone.utc)},
@@ -5130,6 +5203,30 @@ def add_reset_marker_to_history(user_id: str, session_id: str) -> None:
     except PyMongoError as e:
         logger.error(f"Error adding reset marker: {e}", exc_info=True)
         raise ChatHistoryServiceError(f"Could not add reset marker: {e}") from e
+
+
+def _message_count_expr() -> Dict[str, Any]:
+    """Exclude reset markers in both supported representations."""
+    return {
+        "$cond": [
+            {"$eq": ["$transcript_format", indexed_history.FORMAT]},
+            "$transcript_message_count",
+            {
+                "$size": {
+                    "$filter": {
+                        "input": _history_array_expr(),
+                        "as": "msg",
+                        "cond": {
+                            "$or": [
+                                {"$ne": ["$$msg.role", "system"]},
+                                {"$ne": ["$$msg.content", "__RESET__"]},
+                            ]
+                        },
+                    }
+                }
+            },
+        ]
+    }
 
 
 def get_chat_history_session_message_count(
@@ -5164,20 +5261,7 @@ def get_chat_history_session_message_count(
         {
             "$project": {
                 "_id": 0,
-                "message_count": {
-                    "$size": {
-                        "$filter": {
-                            "input": _history_array_expr(),
-                            "as": "msg",
-                            "cond": {
-                                "$or": [
-                                    {"$ne": ["$$msg.role", "system"]},
-                                    {"$ne": ["$$msg.content", "__RESET__"]},
-                                ]
-                            },
-                        }
-                    }
-                },
+                "message_count": _message_count_expr(),
             }
         },
         {"$limit": 1},
@@ -5246,7 +5330,7 @@ def delete_chat_history(
         include_legacy=False,
     )
     try:
-        result = chat_history_coll.delete_one(query)
+        result = chat_history_coll.delete_one({**query, **indexed_history.EMBEDDED})
         acknowledged = bool(getattr(result, "acknowledged", True))
         raw_deleted_count = getattr(result, "deleted_count", 0)
         deleted_count = (
@@ -5316,22 +5400,7 @@ def get_chat_history_length(
             {
                 "$project": {
                     "_id": 0,
-                    "message_count": {
-                        "$size": {
-                            "$filter": {
-                                "input": _history_array_expr(),
-                                "as": "msg",
-                                "cond": {
-                                    "$not": {
-                                        "$and": [
-                                            {"$eq": ["$$msg.role", "system"]},
-                                            {"$eq": ["$$msg.content", "__RESET__"]},
-                                        ]
-                                    }
-                                },
-                            }
-                        }
-                    },
+                    "message_count": _message_count_expr(),
                 }
             },
             {"$group": {"_id": None, "total_turns": {"$sum": "$message_count"}}},
@@ -5384,22 +5453,7 @@ def get_chat_history_session_count(
             {
                 "$project": {
                     "_id": 0,
-                    "message_count": {
-                        "$size": {
-                            "$filter": {
-                                "input": _history_array_expr(),
-                                "as": "msg",
-                                "cond": {
-                                    "$not": {
-                                        "$and": [
-                                            {"$eq": ["$$msg.role", "system"]},
-                                            {"$eq": ["$$msg.content", "__RESET__"]},
-                                        ]
-                                    }
-                                },
-                            }
-                        }
-                    },
+                    "message_count": _message_count_expr(),
                     "has_name": {
                         "$gt": [
                             {
@@ -6973,7 +7027,7 @@ def backfill_conversation_search_index(
     if chat_history_coll is None:
         raise ChatHistoryServiceError("Could not connect to chat history collection.")
     safe_limit = max(1, min(int(max_sessions), 5_000))
-    query: Dict[str, Any] = {}
+    query: Dict[str, Any] = dict(indexed_history.EMBEDDED)
     if isinstance(user_concept_id, str) and user_concept_id.strip():
         query["user_id"] = user_concept_id.strip()
     if isinstance(namespace, str) and namespace.strip():
@@ -7021,12 +7075,14 @@ def backfill_conversation_search_index(
                 set_fields["conversation_search_title"] = title
             if not dry_run:
                 result = chat_history_coll.update_one(
-                    {"_id": doc.get("_id")}, {"$set": set_fields}
+                    {"_id": doc.get("_id"), **query}, {"$set": set_fields}
                 )
                 if getattr(result, "acknowledged", True) is False:
                     raise ChatHistoryServiceError(
                         "Conversation search backfill update was not acknowledged."
                     )
+                if getattr(result, "matched_count", 1) == 0:
+                    continue
             updated += 1
     except PyMongoError as exc:
         raise ChatHistoryServiceError(

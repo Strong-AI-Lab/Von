@@ -16,6 +16,7 @@ from .visibility_predicates import (
     SPECIFIC_TO_USER_PREDICATES,
     get_specific_to_org_values,
     get_specific_to_user_values,
+    supported_concept_scope,
 )
 from .authentication_assurance import (
     session_has_required_authentication_assurance,
@@ -126,6 +127,8 @@ def _document_visible_to_actor(
     user_id: Optional[str],
     org_id: Optional[str],
 ) -> bool:
+    if isinstance(doc, dict) and "access_scope" in doc:
+        return False
     relationships = doc.get("relationships") if isinstance(doc, dict) else None
     if not isinstance(relationships, dict):
         return True
@@ -199,7 +202,7 @@ class AccessEvaluator:
             allowed = True
         else:
             doc = coll.find_one(
-                {"concept_id": normalised},
+                {"concept_id": normalised, **supported_concept_scope()},
                 {
                     **{f"relationships.{p}": 1 for p in SPECIFIC_TO_USER_PREDICATES},
                     **{
@@ -297,7 +300,7 @@ class AccessEvaluator:
         seen: set[str] = set()
         for concept_id_batch in _bounded_access_id_query_batches(uncached):
             cursor: Any = coll.find(
-                {"concept_id": {"$in": concept_id_batch}},
+                {"concept_id": {"$in": concept_id_batch}, **supported_concept_scope()},
                 projection,
             )
             set_batch_size = getattr(cursor, "batch_size", None)
@@ -387,7 +390,9 @@ def _validate_person_concept(concept_id: Optional[str]) -> Optional[str]:
     return None
 
 
-def get_effective_user_concept_id_with_source() -> tuple[str | None, str | None]:
+def get_effective_user_concept_id_with_source(
+    *, allow_legacy: bool = True
+) -> tuple[str | None, str | None]:
     """Resolve the effective actor and identify how that identity was obtained.
 
     Legacy identity headers remain a compatibility input for actor-scoped reads.
@@ -414,6 +419,10 @@ def get_effective_user_concept_id_with_source() -> tuple[str | None, str | None]
     session_user = _normalise_concept_id(session.get("user_concept_id"))
     if session_user:
         return session_user, AUTHENTICATED_SESSION_ACTOR_SOURCE
+
+    if not allow_legacy:
+        # Private requests must not even probe whether a supplied identity exists.
+        return None, None
 
     # Fallback: derive a candidate concept id from session user_id/email when
     # user_concept_id is missing (e.g. older login flow or partial session).
@@ -446,6 +455,13 @@ def get_effective_user_concept_id_with_source() -> tuple[str | None, str | None]
             g._von_access_header_user = validated
             return validated, LEGACY_IDENTITY_HEADER_ACTOR_SOURCE
     return None, None
+
+
+def get_authenticated_user_concept_id() -> str | None:
+    """Use only a bound session actor or an explicit trusted in-process actor."""
+
+    actor_id, _source = get_effective_user_concept_id_with_source(allow_legacy=False)
+    return actor_id
 
 
 def get_effective_user_concept_id() -> Optional[str]:
@@ -604,7 +620,7 @@ def describe_concept_access(concept_id: Any) -> Dict[str, Any]:
         return details
 
     doc = coll.find_one(
-        {"concept_id": normalised},
+        {"concept_id": normalised, **supported_concept_scope()},
         {
             **{f"relationships.{p}": 1 for p in SPECIFIC_TO_USER_PREDICATES},
             **{f"relationships.{p}": 1 for p in SPECIFIC_TO_ORG_PREDICATES_READ},
@@ -716,7 +732,7 @@ def build_visibility_filter() -> Optional[Dict[str, Any]]:
             f"[access_filter] Including org-specific concepts for org={user_org_id}"
         )
 
-    return {"$or": clauses}
+    return {**supported_concept_scope(), "$or": clauses}
 
 
 def apply_concept_query_filter(base_filter: Optional[Dict[str, Any]]) -> Dict[str, Any]:

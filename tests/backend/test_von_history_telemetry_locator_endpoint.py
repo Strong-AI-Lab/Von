@@ -18,7 +18,7 @@ def test_history_telemetry_locator_uses_org_hint_to_upgrade_bare_namespace(
     captured: dict[str, object] = {}
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -84,7 +84,7 @@ def test_history_turn_telemetry_access_issues_exact_actor_bound_descriptors(
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#actor_a",
     )
     monkeypatch.setattr(
@@ -167,7 +167,7 @@ def test_history_turn_telemetry_access_requires_authenticated_actor(monkeypatch)
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: None,
     )
 
@@ -190,7 +190,7 @@ def test_history_turn_telemetry_access_rejects_unknown_explicit_window_before_lo
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#actor_a",
     )
 
@@ -241,7 +241,7 @@ def test_history_turn_telemetry_access_reports_transient_scope_recovery_failure(
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#actor_a",
     )
     monkeypatch.setattr(
@@ -287,7 +287,7 @@ def test_history_turn_telemetry_access_reads_exact_actor_scope_live_progress(
     )
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: actor_user_id,
     )
     monkeypatch.setattr(
@@ -362,7 +362,7 @@ def test_history_turn_telemetry_access_does_not_cross_actor_org_scope(
     assert org_a_scope_key != org_b_scope_key
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: actor_user_id,
     )
     monkeypatch.setattr(
@@ -481,7 +481,7 @@ def test_history_turn_failure_capsule_returns_only_stored_shared_grant_projectio
     captured: dict[str, object] = {}
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#invitee",
     )
     monkeypatch.setattr(
@@ -563,7 +563,7 @@ def test_history_turn_failure_capsule_denies_cross_actor_conversation(
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#wrong_actor",
     )
     monkeypatch.setattr(
@@ -616,7 +616,7 @@ def test_history_turn_failure_capsule_resolves_exact_location_without_request_id
 
     stored_request_id = "req-location-only"
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#owner",
     )
     monkeypatch.setattr(
@@ -669,7 +669,7 @@ def test_history_turn_failure_capsule_denies_wrong_request_for_history_entry(
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#owner",
     )
     monkeypatch.setattr(
@@ -723,7 +723,7 @@ def test_history_turn_failure_capsule_legacy_absence_is_typed_404(monkeypatch):
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#owner",
     )
     monkeypatch.setattr(
@@ -774,7 +774,7 @@ def test_history_turn_failure_capsule_requires_authenticated_actor(monkeypatch):
     import src.backend.server.routes.von_routes as von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: None,
     )
 

@@ -120,7 +120,8 @@ class _FakeCollection:
                             out[key] = len(target) if isinstance(target, list) else 0
                             continue
                         if spec in (1, True):
-                            out[key] = doc.get(key)
+                            if key in doc:
+                                out[key] = doc[key]
                             continue
                         if isinstance(spec, str) and spec.startswith("$"):
                             out[key] = doc.get(spec[1:])

@@ -27,6 +27,11 @@ class _StubLLM:
         self.calls.append({"prompt": prompt, "context": list(context), "model": model})
         return "test response"
 
+    def generate_with_tools(self, prompt, available_tools, *, context, model, **kwargs):
+        from src.backend.languagemodels.structured_tool_calling.types import LLMResponse
+
+        return LLMResponse(text_response=self.generate(prompt, context, model))
+
 
 class _MessageRecorder:
     """Records add_message_to_history calls in order."""

@@ -7,6 +7,7 @@ from ...security.authentication_assurance import (
     session_has_required_authentication_assurance,
 )
 from ...services.exceptions import MultipleUsersForEmailError
+from ...services.google_oauth_config import google_sign_in_configured
 from ...services.von_user_authentication_service import (
     find_user_concept_by_login_email,
     login_email_log_fingerprint,
@@ -131,13 +132,26 @@ def _build_auth_status_payload() -> dict:
         "user_concept_id": user_concept_id if authenticated else None,
         "auth_provider": auth_provider if authenticated else None,
         "browser_test_mode": browser_test_mode,
+        "google_sign_in_configured": (
+            None if authenticated else google_sign_in_configured()
+        ),
         "login_context": login_context,
     }
+
+
+def _google_setup_required():
+    return (
+        "Google sign-in needs site setup. Contact the site operator, then retry.",
+        503,
+        {"Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8"},
+    )
 
 
 @auth_bp.route("/api/auth/google/login")
 def login():
     """Redirects the user to Google's OAuth 2.0 consent screen."""
+    if not google_sign_in_configured():
+        return _google_setup_required()
     service = _get_google_auth_service()
     # Validate host matches configured redirect origin; optionally adjust for ngrok when enabled.
     try:
@@ -200,7 +214,6 @@ def login():
 @auth_bp.route("/api/auth/google/callback")
 def callback():
     """Handles the OAuth 2.0 callback from Google."""
-    service = _get_google_auth_service()
     received_state = request.args.get("state")
     session_state = session.get("oauth_state")
 
@@ -238,6 +251,9 @@ def callback():
     if received_state:
         _oauth_states.pop(received_state, None)
 
+    if not google_sign_in_configured():
+        return _google_setup_required()
+    service = _get_google_auth_service()
     try:
         print("[auth_callback] exchanging_code")
         authorization_response_url = service.canonicalise_authorization_response_url(

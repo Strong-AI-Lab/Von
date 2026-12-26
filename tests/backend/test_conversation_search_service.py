@@ -638,3 +638,58 @@ def test_metadata_precedes_high_semantic_scores_across_pages(monkeypatch, sort):
     assert "ventilation" in topic["match"]["snippet"]
     assert calls[0][1]["namespace"] == "#V#alice@lab"
     assert calls[0][1]["permissions_context"]["mode"] == "chat"
+
+
+def test_keyword_candidates_receive_only_authorised_ids_for_each_owner(monkeypatch):
+    from src.backend.services import conversation_search_service as service
+
+    seen = {}
+
+    def lexical(**kwargs):
+        seen[kwargs["actor_user_id"]] = kwargs["session_ids"]
+        return [], {"status": "valid_empty"}
+
+    monkeypatch.setattr(service, "list_actor_conversations", _accessible_result)
+    monkeypatch.setattr(service, "_lexical_candidates", lexical)
+    monkeypatch.setattr(
+        service, "search_conversation_preference_session_ids", lambda **kw: []
+    )
+    service.search_actor_conversations(
+        actor_user_id="#V#alice",
+        namespace="#V#alice@lab",
+        query="optics",
+        match_mode="lexical",
+    )
+    assert seen == {"#V#alice": ["owned-title"], "#V#owner": ["shared-override"]}
+
+
+def test_semantic_counts_and_snippets_exclude_other_owner_sessions(monkeypatch):
+    from src.backend.services import conversation_search_service as service
+
+    monkeypatch.setattr(service, "list_actor_conversations", _accessible_result)
+
+    def semantic(*, actor_user_id, **kwargs):
+        if actor_user_id == "#V#owner":
+            return [
+                {
+                    "metadata": {"session_id": sid, "role": "user"},
+                    "text": "private result",
+                }
+                for sid in ("owned-title", "unshared")
+            ], {
+                "status": "results_available",
+                "result_count": 2,
+                "debug": "private result",
+            }
+        return [], {"status": "valid_empty"}
+
+    monkeypatch.setattr(service, "_semantic_candidates", semantic)
+    result = service.search_actor_conversations(
+        actor_user_id="#V#alice",
+        namespace="#V#alice@lab",
+        query="optics",
+        match_mode="semantic",
+    )
+    assert "private result" not in str(result)
+    assert result["retrieval"]["semantic"]["result_count"] == 0
+    assert result["retrieval"]["semantic"]["scopes"][1]["status"] == "valid_empty"

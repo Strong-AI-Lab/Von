@@ -122,6 +122,13 @@ class TestRevokesInvitesForSession:
 class TestListActiveInvitesForSession:
     """Tests for list_active_invites_for_session helper."""
 
+    def test_unavailable_invites_are_distinct_from_empty(self, monkeypatch):
+        from src.backend.services import shared_conversation_service as sharing
+
+        monkeypatch.setattr(sharing, "_get_collection", lambda: None)
+        with pytest.raises(RuntimeError, match="unavailable"):
+            sharing.list_active_invites_for_session(session_id="trial")
+
     def test_returns_pending_and_accepted_invites(self):
         """Test that pending and accepted invites are returned."""
         mock_coll = MagicMock()
@@ -489,3 +496,85 @@ class TestMoveConversationEndpoint:
         assert "#V#outside_user" in data["revoked_invitee_ids"]
         # member_1 should be excluded from revocation
         assert "#V#member_1" in revoke_called_with.get("exclude_user_ids", [])
+
+    @pytest.mark.parametrize(
+        ("source", "namespace", "outcome", "status"),
+        [
+            ("#V#old", "#V#reader@old", "former_member", 403),
+            (None, "#V#reader@old", "former_member", 403),
+            ("#V#lab", "#V#reader@old", "conflict", 409),
+            (None, "#V#other@lab", "conflict", 409),
+            (None, "#V#reader@", "conflict", 409),
+            ("#V#lab", "#V#reader@lab", "lost_race", 409),
+            ("#V#lab", "#V#reader@lab", "revoke_failed", 503),
+            ("#V#lab", "#V#reader@lab", "ok", 200),
+        ],
+    )
+    def test_validates_source_before_moving(
+        self, app_client, monkeypatch, source, namespace, outcome, status
+    ):
+        import mongomock
+
+        from src.backend.services import chat_history_service as history
+        from src.backend.services import episode_logging_service as episodes
+        from src.backend.services import organisation_membership_service as membership
+        from src.backend.services import shared_conversation_service as sharing
+
+        _, client = app_client
+        with client.session_transaction() as session:
+            session["user_concept_id"] = "#V#reader"
+        coll = mongomock.MongoClient().db.chat_history
+        entry = {
+            "session_id": "trial",
+            "user_id": "#V#reader",
+            "namespace": namespace,
+            "organisation_concept_id": source,
+        }
+        coll.insert_one(entry)
+        monkeypatch.setattr(
+            history, "get_chat_history_collection_service", lambda: coll
+        )
+        monkeypatch.setattr(
+            membership,
+            "get_user_memberships",
+            lambda user: {
+                "memberships": [
+                    {"organisation_concept_id": "#V#lab"},
+                    {"organisation_concept_id": "#V#destination"},
+                ]
+            },
+        )
+        monkeypatch.setattr(
+            membership, "get_organisation_members", lambda org: {"members": []}
+        )
+        log = MagicMock()
+        monkeypatch.setattr(episodes, "log_episode", log)
+
+        def invites(**kwargs):
+            if outcome == "lost_race":
+                coll.update_one(
+                    {"_id": entry["_id"]}, {"$set": {"namespace": "#V#reader@old"}}
+                )
+            if outcome == "revoke_failed":
+                return [{"invitee_user_id": "#V#outsider"}]
+            return []
+
+        inspect = MagicMock(side_effect=invites)
+        monkeypatch.setattr(sharing, "list_active_invites_for_session", inspect)
+        monkeypatch.setattr(
+            sharing, "revoke_invites_for_session", lambda **kw: {"error": "offline"}
+        )
+        response = client.post(
+            "/von/api/session/move_chat_session_org",
+            json={"session_id": "trial", "target_organisation_id": "#V#destination"},
+        )
+        assert response.status_code == status
+        stored = coll.find_one({"_id": entry["_id"]})
+        if outcome == "ok":
+            assert stored["namespace"] == "#V#reader@destination"
+            log.assert_called_once()
+        else:
+            assert stored["organisation_concept_id"] == source
+            log.assert_not_called()
+            if outcome in ("former_member", "conflict"):
+                inspect.assert_not_called()

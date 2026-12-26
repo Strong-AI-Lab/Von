@@ -43,6 +43,15 @@ describe('login-driven identity templates', () => {
         expect(mainSource).not.toContain("authStatus?.authenticated === true && authStatus?.user_concept_id");
     });
 
+    test('workspace binding precedes search and its first removed-conversation count', () => {
+        const binding = mainSource.indexOf('await ensureUserContext(authStatus)');
+        const failed = mainSource.indexOf('applyHomeAuthUnavailable(', binding);
+        const search = mainSource.indexOf('setupVontologySearchUI()');
+        expect(binding).toBeGreaterThan(-1);
+        expect(failed).toBeGreaterThan(binding);
+        expect(search).toBeGreaterThan(failed);
+    });
+
     test('Settings presents login identity read-only and has no people enumeration path', () => {
         expect(settingsTemplate).toContain('id="currentUserIdentity"');
         expect(settingsTemplate).not.toContain('id="currentUserSelect"');

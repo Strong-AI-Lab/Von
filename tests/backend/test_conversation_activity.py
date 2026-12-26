@@ -73,7 +73,7 @@ def test_read_receipt_requires_an_exact_observed_contribution(
     monkeypatch, observed, turn_id, status
 ):
     monkeypatch.setattr(
-        access_control, "get_effective_user_concept_id", lambda: "#V#alice"
+        access_control, "get_authenticated_user_concept_id", lambda: "#V#alice"
     )
     monkeypatch.setattr(
         von_routes, "get_effective_context", lambda *a, **k: {"namespace": "alice@lab"}

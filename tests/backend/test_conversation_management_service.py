@@ -694,3 +694,62 @@ def test_list_exhausts_owned_and_shared_streams_with_equal_timestamps_and_stub(
     assert seen.count("shared-000") == 1
     assert coverage_complete is True
     assert cursor is None
+
+
+def test_shared_listing_requires_same_current_workspace_even_after_move(monkeypatch):
+    from src.backend.services import conversation_management_service as service
+
+    monkeypatch.setattr(
+        service, "get_application_settings_collection", lambda: _PreferenceCollection()
+    )
+    monkeypatch.setattr(
+        service.chat_history_service,
+        "get_chat_history_session_summaries_page",
+        lambda *a, **kw: {"sessions": [], "has_more": False},
+    )
+    invite = {
+        "session_id": "invited",
+        "conversation_owner_user_id": "#V#owner",
+        "organisation_concept_id": "#V#lab",
+    }
+    monkeypatch.setattr(
+        service, "list_accepted_invites_for_user_sessions", lambda **kw: []
+    )
+    monkeypatch.setattr(
+        service,
+        "list_accepted_invites_for_user_page",
+        lambda **kw: {"available": True, "invites": [invite], "has_more": False},
+    )
+    monkeypatch.setattr(
+        service,
+        "get_user_memberships",
+        lambda actor: {"memberships": [{"organisation_concept_id": "#V#lab"}]},
+    )
+    summary = {
+        "session_id": "invited",
+        "namespace": "#V#owner@lab",
+        "session_name": "protected",
+    }
+    summaries = {("#V#owner", "invited"): summary}
+    monkeypatch.setattr(
+        service.chat_history_service,
+        "get_chat_history_session_summaries_for_owner_sessions",
+        lambda *a, **kw: summaries,
+    )
+
+    def listing(ns="#V#reader@lab", org="#V#lab"):
+        return service.list_actor_conversations(
+            actor_user_id="#V#reader", namespace=ns, organisation_concept_id=org
+        )
+
+    assert listing()["count"] == 1
+    assert not listing("#V#reader", None)["count"]
+    assert not listing("#V#reader@other")["count"]
+    assert not listing("#V#reader@other", "#V#other")["count"]
+    summary["organisation_concept_id"] = "#V#other"
+    assert not listing()["count"]
+    summary["namespace"] = "#V#owner@other"
+    moved = listing()
+    assert "protected" not in str(moved)
+    summaries.clear()
+    assert moved == listing()
