@@ -3239,7 +3239,7 @@ let __vontologyTreeReady = false;
 const __pendingTreeSelections = [];
 const __searchContentTypes = new Set(['conversations', 'concepts', 'tasks']);
 let __searchUiInitialised = false;
-let __conversationRecoveryInitialised = false;
+let __searchWorkspaceSwitching = false;
 let __conversationRecoveryCountAbortController = null;
 let __conversationRecoveryCountGeneration = 0;
 // Session-scoped caches for performance
@@ -3480,6 +3480,33 @@ export function setupVontologySearchUI() {
     }
   });
 
+  // Scope changes invalidate results even on pages without the recovery button.
+  function resetSearchScope() {
+    clearSearchResults({ invalidate: true });
+    input.value = '';
+    input.disabled = __searchWorkspaceSwitching;
+    __conversationRecoveryCountGeneration += 1;
+    __conversationRecoveryCountAbortController?.abort();
+    __vontologySearchState.recoveryCount = null;
+    __vontologySearchState.recoveryCountConfirmedZero = false;
+    __vontologySearchState.recoveryCountCoverageComplete = false;
+    updateConversationRecoveryButton();
+  }
+  function resumeSearch() {
+    __searchWorkspaceSwitching = false;
+    resetSearchScope();
+    void refreshConversationRecoveryCount();
+  }
+  document.addEventListener('orgSwitchStarted', () => {
+    __searchWorkspaceSwitching = true;
+    resetSearchScope();
+  });
+  document.addEventListener('orgSwitched', resumeSearch);
+  document.addEventListener('orgSwitchFailed', resumeSearch);
+  document.addEventListener('authStatusChanged', event => {
+    resetSearchScope();
+    if (event.detail?.authenticated) void refreshConversationRecoveryCount();
+  });
   initialiseConversationRecoveryUI();
 }
 
@@ -3628,6 +3655,7 @@ async function fetchConversationSearchPage(query, options = {}) {
 }
 
 export async function performVontologySearch(q) {
+  if (__searchWorkspaceSwitching) return;
   const results = elements.vontologySearchResults;
   const trimmedQuery = String(q || '').trim();
   if (!results) return;
@@ -4148,7 +4176,7 @@ function updateConversationRecoveryButton() {
   const badge = document.getElementById('conversationRecoveryCount');
   if (!button || !badge) return;
   const active = isConversationWorkspaceActive();
-  button.hidden = !active || __vontologySearchState.recoveryCountConfirmedZero;
+  button.hidden = __searchWorkspaceSwitching || !active || __vontologySearchState.recoveryCountConfirmedZero;
   const count = __vontologySearchState.recoveryCount;
   if (Number.isFinite(count) && count > 0) {
     badge.hidden = false;
@@ -4179,6 +4207,7 @@ function acceptConversationRecoveryCountPayload(data) {
 }
 
 async function refreshConversationRecoveryCount() {
+  if (__searchWorkspaceSwitching || !document.getElementById('conversationRecoveryButton')) return;
   const requestGeneration = __conversationRecoveryCountGeneration + 1;
   __conversationRecoveryCountGeneration = requestGeneration;
   try { __conversationRecoveryCountAbortController?.abort(); } catch (_) { }
@@ -4204,6 +4233,7 @@ async function refreshConversationRecoveryCount() {
 }
 
 async function openRemovedConversations() {
+  if (__searchWorkspaceSwitching) return;
   const results = elements.vontologySearchResults;
   if (!results) return;
   if (__vontologySearchState.mode === 'recovery' && results.classList.contains('open')) {
@@ -4296,6 +4326,7 @@ async function loadMoreConversationSearchResults() {
 }
 
 async function restoreConversationFromRecovery(item, button) {
+  const requestGeneration = __vontologySearchState.requestGeneration;
   const sessionId = String(item?.session_id || '').trim();
   if (!sessionId) return false;
   const previousLabel = button?.textContent || 'Restore';
@@ -4310,6 +4341,7 @@ async function restoreConversationFromRecovery(item, button) {
       body: JSON.stringify({ session_id: sessionId, action: 'restore' })
     });
     const data = await response.json().catch(() => ({}));
+    if (!isCurrentUnifiedSearchRequest(requestGeneration)) return false;
     if (!response.ok || data?.status !== 'restored' || data?.trashed !== false) {
       throw new Error(data?.error || 'Conversation restore could not be verified.');
     }
@@ -4328,12 +4360,14 @@ async function restoreConversationFromRecovery(item, button) {
       detail: { action: 'restored', sessionId, source: 'recovery' }
     }));
     await refreshConversationRecoveryCount();
+    if (!isCurrentUnifiedSearchRequest(requestGeneration)) return true;
     if (__vontologySearchState.recoveryCountConfirmedZero) {
       clearSearchResults({ invalidate: true });
       elements.vontologySearchInput?.focus();
     }
     return true;
   } catch (error) {
+    if (!isCurrentUnifiedSearchRequest(requestGeneration)) return false;
     __vontologySearchState.conversations.status = 'error';
     __vontologySearchState.conversations.error = error?.message || 'Conversation restore failed.';
     renderSearchResults();
@@ -4347,10 +4381,8 @@ async function restoreConversationFromRecovery(item, button) {
 }
 
 function initialiseConversationRecoveryUI() {
-  if (__conversationRecoveryInitialised) return;
   const button = document.getElementById('conversationRecoveryButton');
   if (!button) return;
-  __conversationRecoveryInitialised = true;
   button.addEventListener('click', () => { void openRemovedConversations(); });
   document.addEventListener('von:conversation-trash-changed', event => {
     if (event?.detail?.source === 'recovery') return;
@@ -4360,17 +4392,6 @@ function initialiseConversationRecoveryUI() {
     updateConversationRecoveryButton();
     if (event?.detail?.tabId === 'chatTab') void refreshConversationRecoveryCount();
   });
-  const resetForActorContext = () => {
-    __vontologySearchState.recoveryCount = null;
-    __vontologySearchState.recoveryCountConfirmedZero = false;
-    __vontologySearchState.recoveryCountCoverageComplete = false;
-    clearSearchResults({ invalidate: true });
-    if (elements.vontologySearchInput) elements.vontologySearchInput.value = '';
-    updateConversationRecoveryButton();
-    void refreshConversationRecoveryCount();
-  };
-  document.addEventListener('orgSwitched', resetForActorContext);
-  document.addEventListener('authStatusChanged', resetForActorContext);
   updateConversationRecoveryButton();
   void refreshConversationRecoveryCount();
 }
