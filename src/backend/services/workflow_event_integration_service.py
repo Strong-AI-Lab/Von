@@ -8,6 +8,7 @@ launch code across routes, MCP handlers, or services.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,7 @@ from typing import Any, Mapping
 from ..workflows.durable.models import EventWorkflowBinding
 from ..workflows.durable.startup import get_instance_manager
 from ..workflows.durable.workflow_instance_submission_service import (
+    _resolve_submission_actor_context,
     submit_verified_workflow_instance,
 )
 from ..workflows.engine import (
@@ -232,10 +234,17 @@ def _build_event_idempotency_key(
     workflow_id: str,
     event_type: str,
     event_id: str,
+    actor_scope: tuple[str, str | None, str] | None = None,
 ) -> str:
-    # Keep keys short/stable for indexed lookup and diagnostic readability.
-    raw = f"{workflow_id}|{event_type}|{event_id}"
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+    if actor_scope is None:
+        # Historical format, for verifying existing receipts only.
+        raw = f"{workflow_id}|{event_type}|{event_id}"
+        return f"evt:{event_type}:{hashlib.sha256(raw.encode()).hexdigest()[:20]}"
+    # The unique index spans all users. Frame the components unambiguously.
+    raw = json.dumps(
+        [actor_scope, workflow_id, event_type, event_id], separators=(",", ":")
+    )
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return f"evt:{event_type}:{digest}"
 
 
@@ -650,42 +659,6 @@ def _extract_instance_created_at(instance: Any) -> datetime | None:
     return _coerce_datetime_utc(_extract_instance_field(instance, "created_at"))
 
 
-def _find_existing_instance_for_event(
-    *,
-    manager: Any,
-    workflow_id: str,
-    event_type: str,
-    event_id: str,
-) -> str | None:
-    if hasattr(manager, "get_event_instance"):
-        try:
-            existing = manager.get_event_instance(
-                workflow_id=workflow_id,
-                source_event_type=event_type,
-                source_event_id=event_id,
-            )
-        except Exception:
-            existing = None
-        instance_id = _extract_instance_id(existing)
-        if instance_id:
-            return instance_id
-
-    if not hasattr(manager, "list_instances"):
-        return None
-    try:
-        existing_instances = manager.list_instances(
-            workflow_id=workflow_id,
-            source_event_type=event_type,
-            source_event_id=event_id,
-            limit=1,
-        )
-    except Exception:
-        return None
-    if not isinstance(existing_instances, list) or not existing_instances:
-        return None
-    return _extract_instance_id(existing_instances[0])
-
-
 def _workflow_background_launch_policy_for_id(
     workflow_id: str,
 ) -> tuple[dict[str, Any] | None, str]:
@@ -826,11 +799,19 @@ def _launch_single_event_binding(
     launch_check_timings_ms: dict[str, float] = {}
     safe_event_id = str(event_id or "").strip()
     resolved_workflow_id = str(workflow_id or "").strip()
-    namespace = _normalise_namespace_override(namespace_override) or _build_namespace(
-        user_id,
-        org_id,
+    namespace = _build_namespace(user_id, org_id)
+    if namespace_override and namespace_override != namespace:
+        raise ValueError("event_actor_namespace_mismatch")
+    # Resolve exactly the scope persisted by verified submission, including
+    # canonical namespace aliases. Never take retry identity from event inputs.
+    actor, organisation = _resolve_submission_actor_context(
+        canonical_namespace=namespace, user_id=user_id or "anonymous", org_id=org_id
     )
+    if not actor:
+        raise ValueError("invalid_actor_context")
+    actor_scope = (actor, organisation, namespace)
     event_idempotency_key = _build_event_idempotency_key(
+        actor_scope=actor_scope,
         workflow_id=resolved_workflow_id,
         event_type=event_type,
         event_id=safe_event_id,
@@ -848,17 +829,30 @@ def _launch_single_event_binding(
 
     manager = get_instance_manager()
     idempotency_lookup_started = perf_counter()
-    existing_instance_id = _find_existing_instance_for_event(
-        manager=manager,
+    # This lookup also covers legacy keys. Never retry an unavailable
+    # scoped lookup by listing unscoped jobs or minting a second key.
+    existing = manager.get_event_instance(
         workflow_id=resolved_workflow_id,
-        event_type=event_type,
-        event_id=safe_event_id,
+        source_event_type=event_type,
+        source_event_id=safe_event_id,
+        actor_scope=actor_scope,
     )
+    existing_instance_id = _extract_instance_id(existing)
     launch_check_timings_ms["idempotency_lookup_ms"] = round(
         (perf_counter() - idempotency_lookup_started) * 1000.0,
         3,
     )
     if isinstance(existing_instance_id, str) and existing_instance_id:
+        stored_key = _extract_instance_field(existing, "event_idempotency_key")
+        if isinstance(stored_key, str) and stored_key != event_idempotency_key:
+            legacy = _build_event_idempotency_key(
+                workflow_id=resolved_workflow_id,
+                event_type=event_type,
+                event_id=safe_event_id,
+            )
+            if stored_key != legacy:
+                raise ValueError("event_binding_mismatch")
+            event_idempotency_key = legacy
         logger.info(
             "[workflow_event] reused event=%s workflow=%s instance=%s",
             event_type,
@@ -912,10 +906,8 @@ def _launch_single_event_binding(
             "cadence_policy_source": cadence_gate.get("policy_source"),
             "retry_after_seconds": cadence_gate.get("retry_after_seconds"),
             "next_allowed_at": cadence_gate.get("next_allowed_at"),
-            "latest_instance_id": cadence_gate.get("latest_instance_id"),
-            "latest_instance_created_at": cadence_gate.get(
-                "latest_instance_created_at"
-            ),
+            # A server-wide timing limit does not confer access to the
+            # other actor's instance identifier or creation metadata.
             "launch_check_timings_ms": {
                 **launch_check_timings_ms,
                 "total_ms": round((perf_counter() - launch_checks_started) * 1000.0, 3),

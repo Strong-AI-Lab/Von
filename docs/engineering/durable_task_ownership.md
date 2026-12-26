@@ -91,3 +91,41 @@ duplicate-instance fairness, scope separation, checkpoint takeover, stale
 dispatch, uncertain effects and legacy-validator semantics. Use a real MongoDB
 canary as well: mongomock does not implement server document validation.
 Run affected durable-worker/executor and MCP gateway/transport regressions.
+
+## Shared queue retries
+
+Event launches bind the workflow, source event type and occurrence ID to
+the canonical user, organisation and namespace. Use one stable occurrence
+ID for every retry. A new occurrence needs a different ID. Input fields
+cannot select the retry owner. A caller supplying its own explicit key must
+keep that key unique across the store. A conflicting binding is rejected.
+
+An existing job with a historical key can be reused in its original scope.
+Before switching formats, drain old producers and prevent them from writing
+again. Concurrent old and new producers can otherwise mint different keys
+for the same occurrence. Verify that the instance collection has an ascending
+unique index on the event key covering every string key, and that submitters
+can inspect indexes. Missing or incompatible protection blocks keyed creation.
+Do not remove this index or retry with a different key to bypass a failure.
+Deduplication lasts only while the original instance remains in the store.
+
+A failed thread start stops heartbeat tracking and attempts a token-fenced
+release. If the release fails, let the lease expire. A released job with no
+retry deadline is immediately eligible, subject to its existing ownership,
+build, pause and effect checks. Verify the instance ID and durable outcome
+before retrying. A missing acknowledgement alone cannot establish that a
+side effect failed.
+
+### Confirming effects after a lost worker
+
+Drain the previous executor and independently verify every outstanding effect
+before using the internal `reconcile_claim_effects` operation. Supply the old
+claim, the exact distinct effect IDs, evidence and the next safe checkpoint.
+If the outcome is unknown, keep the job on hold. Expiry alone is insufficient.
+
+Confirmation leaves a manual pause on the same job. Use the normal authorised
+resume path once. A receipt supplies evidence and grants no permissions.
+New v1 receipts include a BSON digest of the checkpoint, claim and ownership
+fields. An altered checkpoint requires investigation. Older v1 receipts
+can still be checked against their original proof but lack that additional
+binding. Keep receipts and claim tokens private.

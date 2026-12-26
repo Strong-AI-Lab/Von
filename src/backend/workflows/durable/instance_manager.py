@@ -495,45 +495,12 @@ class WorkflowInstanceManager:
         exposed as a model-controlled bypass or inferred from a tool timeout.
         Keep paused for ordinary authority-aware resume_instance preflight.
         """
-        if not evidence.strip() or not current_state or not expected_effect_ids:
-            raise ValueError("effect_reconciliation_requires_evidence_and_checkpoint")
-        coll = self._get_instances_collection()
-        if coll is None:
-            return False
-        now = datetime.now(timezone.utc)
-        query = {
-            "instance_id": instance_id,
-            "claim_token": expected_claim_token,
-            "uncheckpointed_effects.effect_id": {"$all": expected_effect_ids},
-            "uncheckpointed_effects": {"$size": len(expected_effect_ids)},
-            "$or": [{"lock_expires_at": None}, {"lock_expires_at": {"$lte": now}}],
-        }
-        compacted = self._compact_instance_payload_field(
-            workflow_data, field="workflow_data", instance_id=instance_id
-        )
-        return bool(
-            coll.update_one(
-                query,
-                {
-                    "$set": {
-                        "status": "paused",
-                        "manual_resume_required": True,
-                        "locked_by": None,
-                        "lock_expires_at": None,
-                        "completed_at": None,
-                        "current_state": current_state,
-                        "workflow_data": compacted,
-                        "step_index": step_index,
-                        "uncheckpointed_effects": [],
-                        "effect_reconciliation_receipt": {
-                            "effect_ids": expected_effect_ids,
-                            "evidence": evidence,
-                            "reconciled_at": now,
-                        },
-                        "progress_message": "effects reconciled; awaiting checkpoint resume",
-                    }
-                },
-            ).modified_count
+        from .reconciled_checkpoint import confirm
+
+        return confirm(
+            self, instance_id, ids=expected_effect_ids, token=expected_claim_token,
+            evidence=evidence, state=current_state, data=workflow_data,
+            step=step_index, now=datetime.now(timezone.utc),
         )
 
     @staticmethod
@@ -1071,11 +1038,43 @@ class WorkflowInstanceManager:
             raise RuntimeError("Database unavailable for workflow instance creation")
 
         key = event_idempotency_key.strip()
+        if not key:
+            raise ValueError("missing_event_idempotency_key")
+        # Startup creates indexes best-effort. A matching name alone is
+        # insufficient for concurrent delivery or replay after completion.
+        indexes = coll.index_information()
+        if not any(
+            index.get("unique") is True
+            and index.get("key") == [("event_idempotency_key", ASCENDING)]
+            and index.get("partialFilterExpression") in (
+                None,
+                {"event_idempotency_key": {"$exists": True}},
+                {"event_idempotency_key": {"$type": "string"}},
+            )
+            for index in indexes.values()
+        ):
+            raise RuntimeError("event_idempotency_index_unavailable")
+        identity = {
+            "workflow_id": workflow_id,
+            "source_event_type": source_event_type,
+            "source_event_id": source_event_id,
+            "user_id": user_id,
+            "org_id": org_id,
+            "namespace": namespace,
+            "schedule_id": schedule_id,
+        }
+
+        def check_identity(row: Mapping[str, Any]) -> None:
+            # An explicit key is not authority to reuse another job.
+            if any(row.get(field) != value for field, value in identity.items()):
+                raise ValueError("event_binding_mismatch")
+
         existing = coll.find_one(
             {"event_idempotency_key": key},
-            {"instance_id": 1, "min_worker_build": 1},
+            {**dict.fromkeys(identity, 1), "instance_id": 1, "min_worker_build": 1},
         )
         if existing and isinstance(existing.get("instance_id"), str):
+            check_identity(existing)
             expected_build = (
                 required_worker_build.strip()
                 if isinstance(required_worker_build, str)
@@ -1106,9 +1105,10 @@ class WorkflowInstanceManager:
             # Another caller may have inserted concurrently for the same event key.
             existing = coll.find_one(
                 {"event_idempotency_key": key},
-                {"instance_id": 1, "min_worker_build": 1},
+                {**dict.fromkeys(identity, 1), "instance_id": 1, "min_worker_build": 1},
             )
             if existing and isinstance(existing.get("instance_id"), str):
+                check_identity(existing)
                 expected_build = (
                     required_worker_build.strip()
                     if isinstance(required_worker_build, str)
@@ -1148,6 +1148,7 @@ class WorkflowInstanceManager:
         workflow_id: str,
         source_event_type: str,
         source_event_id: str,
+        actor_scope: tuple[str, str | None, str] | None = None,
     ) -> WorkflowInstance | None:
         """Return the newest instance for an event/workflow pair, if any."""
         workflow_id_clean = str(workflow_id or "").strip()
@@ -1164,14 +1165,15 @@ class WorkflowInstanceManager:
         if coll is None:
             return None
 
-        doc = coll.find_one(
-            {
-                "workflow_id": workflow_id_clean,
-                "source_event_type": source_event_type_clean,
-                "source_event_id": source_event_id_clean,
-            },
-            sort=[("created_at", DESCENDING)],
-        )
+        query: dict[str, Any] = {
+            "workflow_id": workflow_id_clean,
+            "source_event_type": source_event_type_clean,
+            "source_event_id": source_event_id_clean,
+        }
+        if actor_scope is not None:
+            user, org, namespace = actor_scope
+            query.update(user_id=user, org_id=org, namespace=namespace, schedule_id=None)
+        doc = coll.find_one(query, sort=[("created_at", DESCENDING)])
         return self._instance_from_doc(doc)
 
     def find_instance_id_by_event_key(self, event_idempotency_key: str) -> str | None:
@@ -1780,6 +1782,9 @@ class WorkflowInstanceManager:
         # re-execute the same turn (JVNAUTOSCI-2503).
         query: dict[str, Any] = {
             "auto_claim_enabled": {"$ne": False},
+            # A shared queue may require a second worker capability. This
+            # claimant cannot attest to it, even if the first build matches.
+            "additional_min_worker_build": {"$in": [None, ""]},
             "uncheckpointed_effects.0": {"$exists": False},
             "$and": [
                 {
@@ -1795,6 +1800,10 @@ class WorkflowInstanceManager:
                 {
                     "status": WorkflowInstanceStatus.PAUSED.value,
                     "manual_resume_required": {"$ne": True},
+                    "$or": [
+                        {"resume_not_before": None},
+                        {"resume_not_before": {"$lte": now}},
+                    ],
                 },
                 {
                     "status": WorkflowInstanceStatus.RUNNING.value,
@@ -2891,6 +2900,8 @@ class WorkflowInstanceManager:
             or not isinstance(instance.checkpoint_pause_receipt, Mapping)
         ):
             return None
+        from . import reconciled_checkpoint
+
         pause_receipt = dict(instance.checkpoint_pause_receipt)
         pause_request_sha256 = str(
             pause_receipt.get("request_sha256") or ""
@@ -2908,13 +2919,22 @@ class WorkflowInstanceManager:
             or pause_receipt.get("workflow_id") != instance.workflow_id
             or pause_receipt.get("status")
             != WorkflowInstanceStatus.PAUSED.value
-            or pause_receipt.get("pause_mode") != "cooperative_checkpoint"
+            or pause_receipt.get("pause_mode")
+            not in ("cooperative_checkpoint", reconciled_checkpoint.MODE)
             or pause_receipt.get("manual_resume_required") is not True
             or pause_receipt.get("checkpoint_state") != instance.current_state
             or pause_checkpoint_step_index
             != max(0, int(instance.step_index))
             or len(pause_request_sha256) != 64
         ):
+            return None
+        reconciliation_fence = {}
+        if pause_receipt.get("pause_mode") == reconciled_checkpoint.MODE:
+            conditions = reconciled_checkpoint.resume_conditions(self, instance, pause_receipt)
+            if conditions is None:
+                return None
+            reconciliation_fence = conditions
+        elif pause_receipt.get("reason_code") == reconciled_checkpoint.REASON:
             return None
         now = datetime.now(timezone.utc)
         pause_receipt_sha256 = hashlib.sha256(
@@ -2950,7 +2970,8 @@ class WorkflowInstanceManager:
                 ),
                 "checkpoint_pause_receipt.instance_id": instance_id,
                 "checkpoint_pause_receipt.workflow_id": instance.workflow_id,
-                "checkpoint_pause_receipt.pause_mode": "cooperative_checkpoint",
+                "checkpoint_pause_receipt": pause_receipt,
+                **reconciliation_fence,
                 "checkpoint_pause_receipt.request_sha256": pause_request_sha256,
                 "current_state": instance.current_state,
                 "step_index": instance.step_index,

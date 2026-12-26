@@ -10,9 +10,6 @@ with ``auto_claim_enabled=False`` must never be claimed by
 
 from __future__ import annotations
 
-from typing import Any
-from unittest.mock import MagicMock
-
 import pytest
 
 from src.backend.workflows.durable.instance_manager import (
@@ -304,44 +301,28 @@ def test_create_instance_for_event_threads_auto_claim_flag():
 def test_submission_service_threads_auto_claim_flag(monkeypatch):
     from src.backend.workflows.durable import workflow_instance_submission_service as svc
 
-    manager = MagicMock()
-    manager.create_instance_for_event.return_value = ("inst-1", True)
+    from tests.backend.test_scoped_job_retries import FLOW, configure
+    from src.backend.db.mongo_client import get_db
 
-    captured: dict[str, Any] = {}
+    manager = configure(monkeypatch, get_db())
 
-    def _fake_verify(workflow_id, **kwargs):
-        verification = MagicMock()
-        verification.runnable = True
-        verification.to_dict.return_value = {"runnable": True}
-        return verification
-
-    monkeypatch.setattr(svc, "verify_workflow_runnable", _fake_verify)
-    monkeypatch.setattr(
-        svc,
-        "resolve_canonical_namespace",
-        lambda namespace, user_id, org_id: "user-1/org-1",
-    )
-
-    try:
-        svc.submit_verified_workflow_instance(
+    def submit():
+        return svc.submit_verified_workflow_instance(
             manager=manager,
-            workflow_id="#V#conversation_turn_execution_workflow",
-            user_id="user-1",
-            org_id="org-1",
-            namespace="user-1/org-1",
+            workflow_id=FLOW,
+            user_id="#V#alice",
+            org_id="#V#lab",
+            namespace="#V#alice@lab",
             source_event_type="conversation_turn",
             source_event_id="req-3",
             event_idempotency_key="von.generate:conversation_turn:sess-3:req-3",
             auto_claim_enabled=False,
         )
-    except Exception:
-        pass  # downstream verification scaffolding may fail; the call is what matters
 
-    if manager.create_instance_for_event.called:
-        kwargs = manager.create_instance_for_event.call_args.kwargs
-        captured.update(kwargs)
-        assert captured["auto_claim_enabled"] is False
-    else:
-        pytest.skip(
-            "submission did not reach instance creation in this scaffolding"
-        )
+    first, replay = submit(), submit()
+    assert first.success and first.created_new is True
+    assert replay.success and replay.created_new is False
+    assert replay.instance_id == first.instance_id
+    row = get_db().workflow_instances.find_one({"instance_id": first.instance_id})
+    assert row["auto_claim_enabled"] is False
+    assert manager.find_and_claim_instance("background") is None
