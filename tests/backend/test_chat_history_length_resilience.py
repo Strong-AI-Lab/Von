@@ -83,7 +83,10 @@ def test_get_chat_history_session_message_count_is_exact_and_metadata_safe(
         }
     }
     assert pipeline[-1] == {"$limit": 1}
-    assert "$size" in pipeline[1]["$project"]["message_count"]
+    condition, indexed, embedded = pipeline[1]["$project"]["message_count"]["$cond"]
+    assert condition == {"$eq": ["$transcript_format", "indexed_messages.v1"]}
+    assert indexed == "$transcript_message_count"
+    assert "$size" in embedded
 
 
 def test_get_chat_history_session_message_count_returns_none_when_absent(

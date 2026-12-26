@@ -7,10 +7,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from pymongo import DESCENDING
 from pymongo.errors import PyMongoError
 
-from . import chat_history_service
+from . import chat_history_service, indexed_transcript
 from .conversation_management_service import (
     ConversationManagementError,
     list_actor_conversations,
@@ -27,7 +26,7 @@ SEARCH_SCHEMA_VERSION = "conversation_search_result.v1"
 _VALID_MATCH_MODES = frozenset({"lexical", "semantic", "hybrid"})
 _VALID_SORTS = frozenset({"relevance", "updated"})
 _MAX_CANDIDATES = 500
-_RANKING_VERSION = 2
+_RANKING_VERSION = 3
 _METADATA_MATCH_FIELDS = frozenset(
     {"title", "display_name", "display_name_override", "participant"}
 )
@@ -116,7 +115,9 @@ def _matches_filters(row: Mapping[str, Any], filters: Mapping[str, Any]) -> bool
 def _aggregate_retrieval_status(
     *, rows: list[dict[str, Any]], states: list[dict[str, Any]], limited: bool
 ) -> str:
-    if limited or any(state.get("status") == "unavailable" for state in states):
+    if limited or any(
+        state.get("status") in {"unavailable", "partial_results"} for state in states
+    ):
         return "partial_results" if rows else "unavailable"
     return "results_available" if rows else "valid_empty"
 
@@ -126,6 +127,7 @@ def _lexical_candidates(
     actor_user_id: str,
     namespace: str | None,
     query: str,
+    session_ids: list[str],
     trashed_only: bool = False,
     include_imported: bool = True,
     candidate_limit: int = _MAX_CANDIDATES,
@@ -145,6 +147,10 @@ def _lexical_candidates(
     )
     if not include_imported:
         mongo_query["origin_kind"] = {"$ne": "external_conversation_import"}
+    if not session_ids:
+        return [], {"status": "valid_empty", "result_count": 0}
+    mongo_query["session_id"] = {"$in": session_ids}
+    limit = max(1, min(candidate_limit, _MAX_CANDIDATES))
     mongo_query["$text"] = {"$search": query}
     projection = {
         "_id": 0,
@@ -155,15 +161,9 @@ def _lexical_candidates(
         "score": {"$meta": "textScore"},
     }
     try:
-        cursor = collection.find(mongo_query, projection)
-        try:
-            cursor = cursor.sort(
-                [("score", {"$meta": "textScore"}), ("updated_at", DESCENDING)]
-            )
-        except (AttributeError, TypeError):
-            cursor = collection.find(mongo_query, projection)
-        cursor = cursor.limit(max(1, min(candidate_limit, _MAX_CANDIDATES)))
-        rows = [dict(row) for row in cursor if isinstance(row, Mapping)]
+        rows = indexed_transcript.lexical_candidates(
+            collection, mongo_query, projection, limit
+        )
         return rows, {
             "status": "results_available" if rows else "valid_empty",
             "result_count": len(rows),
@@ -436,24 +436,23 @@ def search_actor_conversations(
             )
         ).encode("utf-8")
     ).hexdigest()[:20]
-    retrieval_scopes: list[tuple[str, str | None]] = [(actor, namespace)]
-    for row in accessible_rows:
-        if row.get("shared_with_me") is not True:
-            continue
-        owner_id = row.get("shared_owner_user_id")
-        owner_namespace = row.get("namespace")
-        if not isinstance(owner_id, str) or not owner_id.strip():
-            continue
-        scope = (
-            owner_id.strip(),
-            owner_namespace.strip()
-            if isinstance(owner_namespace, str) and owner_namespace.strip()
-            else None,
-        )
-        if scope not in retrieval_scopes:
-            retrieval_scopes.append(scope)
-    retrieval_scope_limit_reached = len(retrieval_scopes) > 10
-    retrieval_scopes = retrieval_scopes[:10]
+    # A shared conversation grants access to that session alone. Bind every
+    # candidate to its owner and workspace before scoring or reporting counts.
+    by_scope: dict[tuple[str, str | None], list[str]] = {(actor, namespace): []}
+    for sid, row in accessible_by_session.items():
+        scope = (actor, namespace)
+        if row.get("shared_with_me") is True:
+            owner = row.get("shared_owner_user_id")
+            if not isinstance(owner, str) or not owner.strip():
+                continue
+            owner_ns = row.get("namespace")
+            scope = (
+                owner.strip(),
+                owner_ns.strip() if isinstance(owner_ns, str) and owner_ns.strip() else None,
+            )
+        by_scope.setdefault(scope, []).append(sid)
+    retrieval_scope_limit_reached = len(by_scope) > 10
+    retrieval_scopes = list(by_scope.items())[:10]
     per_scope_candidate_limit = max(1, _MAX_CANDIDATES // max(1, len(retrieval_scopes)))
 
     scores: dict[str, float] = {}
@@ -470,8 +469,9 @@ def search_actor_conversations(
     if query_text != "*" and mode in {"lexical", "hybrid"}:
         lexical_rows: list[dict[str, Any]] = []
         lexical_scope_states: list[dict[str, Any]] = []
-        for scope_user_id, scope_namespace in retrieval_scopes:
+        for (scope_user_id, scope_namespace), session_ids in retrieval_scopes:
             scope_rows, scope_state = _lexical_candidates(
+                session_ids=session_ids,
                 actor_user_id=scope_user_id,
                 namespace=scope_namespace,
                 query=query_text,
@@ -479,7 +479,9 @@ def search_actor_conversations(
                 candidate_limit=per_scope_candidate_limit,
                 include_imported=include_imported,
             )
-            lexical_rows.extend(scope_rows)
+            lexical_rows.extend(
+                row for row in scope_rows if row.get("session_id") in session_ids
+            )
             lexical_scope_states.append(scope_state)
         lexical_state = {
             "status": _aggregate_retrieval_status(
@@ -566,7 +568,7 @@ def search_actor_conversations(
     if query_text != "*" and mode in {"semantic", "hybrid"} and not trashed_only:
         semantic_rows: list[dict[str, Any]] = []
         semantic_scope_states: list[dict[str, Any]] = []
-        for scope_user_id, scope_namespace in retrieval_scopes:
+        for (scope_user_id, scope_namespace), session_ids in retrieval_scopes:
             scope_rows, scope_state = _semantic_candidates(
                 actor_user_id=scope_user_id,
                 organisation_concept_id=organisation_concept_id,
@@ -575,8 +577,24 @@ def search_actor_conversations(
                 hybrid=mode == "hybrid",
                 candidate_limit=per_scope_candidate_limit,
             )
-            semantic_rows.extend(scope_rows)
-            semantic_scope_states.append(scope_state)
+            visible = [
+                hit
+                for hit in scope_rows
+                if isinstance(meta := hit.get("metadata"), Mapping)
+                and meta.get("role") in {"user", "assistant"}
+                and meta.get("session_id") in session_ids
+            ]
+            semantic_rows.extend(visible)
+            # Backend diagnostics and counts can include unrelated private hits.
+            semantic_scope_states.append(
+                {
+                    "status": _aggregate_retrieval_status(
+                        rows=visible, states=[scope_state], limited=False
+                    ),
+                    "result_count": len(visible),
+                    "coverage_complete": scope_state.get("coverage_complete") is True,
+                }
+            )
         semantic_state = {
             "status": _aggregate_retrieval_status(
                 rows=semantic_rows,

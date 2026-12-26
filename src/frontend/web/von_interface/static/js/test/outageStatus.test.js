@@ -84,3 +84,37 @@ test('confirmed organisation rebind saves new drafts without exposing the previo
   expect(sessionStorage.getItem('von:unsentReloadDraft:v1:alice@first')).toContain('First draft');
   cleanup();
 });
+
+test('switching preserves a review copy before chat clears, even if interrupted', () => {
+  sessionStorage.clear();
+  document.body.innerHTML = '<main><div><textarea id="promptInput"></textarea></div></main>';
+  let namespace = '#V#author';
+  const input = document.getElementById('promptInput');
+  const clear = () => { input.value = ''; };
+  document.addEventListener('orgSwitchStarted', clear);
+  let cleanup = preserveOutageDraft(() => namespace);
+  try {
+    input.value = 'My private question';
+    document.dispatchEvent(new Event('orgSwitchStarted'));
+    expect(input.value).toBe('');
+    document.dispatchEvent(new Event('orgSwitchStarted'));
+    window.dispatchEvent(new Event('pagehide'));
+    expect(document.getElementById('vonRecoveredDraft')).toBeNull();
+    cleanup();
+    namespace = '#V#author@lab';
+    cleanup = preserveOutageDraft(() => namespace);
+    expect(document.getElementById('vonRecoveredDraft')).toBeNull();
+    cleanup();
+    namespace = '#V#author';
+    cleanup = preserveOutageDraft(() => namespace);
+    const recovered = document.querySelector('#vonRecoveredDraft textarea');
+    expect(recovered?.value).toBe('My private question');
+    expect(recovered.readOnly).toBe(true);
+    expect(input.value).toBe('');
+    document.querySelector('#vonRecoveredDraft button').click();
+    expect(sessionStorage.getItem('von:unsentReloadDraft:v1:#V#author')).toBeNull();
+  } finally {
+    cleanup();
+    document.removeEventListener('orgSwitchStarted', clear);
+  }
+});

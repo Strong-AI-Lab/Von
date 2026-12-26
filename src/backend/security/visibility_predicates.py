@@ -162,3 +162,13 @@ def visibility_relationship_field(predicate: str) -> str:
     """Return the Mongo relationship field path for a visibility predicate."""
 
     return f"relationships.{predicate}"
+
+
+def supported_concept_scope() -> dict[str, Any]:
+    """Filter before projection so additional access rules cannot disappear.
+
+    This reader understands relationship-based visibility only. Any explicit
+    access_scope, including an empty or malformed value, requires a reader
+    that can enforce it. An ordinary relationship grant is insufficient.
+    """
+    return {"access_scope": {"$exists": False}}

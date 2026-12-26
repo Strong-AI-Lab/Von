@@ -3,6 +3,7 @@
 import {
     applyHomeAuthState,
     fetchHomeAuthStatus,
+    guardHomeSession,
     hasAuthenticatedVonActor,
     initialiseHomeAuthentication,
     shouldClearHomeIdentityMirrors,
@@ -94,6 +95,28 @@ describe('home authentication gate', () => {
         expect(document.getElementById('vonAuthenticationGateStatus').textContent).toContain('Sign in');
     });
 
+    test('missing Google settings offers retry without a dead popup', async () => {
+        const open = jest.spyOn(window, 'open').mockReturnValue(null);
+        await initialiseHomeAuthentication({
+            fetchImpl: jest.fn().mockResolvedValue(jsonResponse({
+                authenticated: false,
+                google_sign_in_configured: false,
+            })),
+        });
+        const google = document.getElementById('vonGoogleLoginButton');
+        expect(google.hidden).toBe(true);
+        expect(google.disabled).toBe(true);
+        google.click();
+        expect(open).not.toHaveBeenCalled();
+        expect(document.getElementById('vonAuthenticatedApp').hidden).toBe(true);
+        expect(document.getElementById('vonAuthRetryButton').hidden).toBe(false);
+        expect(document.getElementById('vonAuthenticationGateStatus').textContent).toContain('site setup');
+        applyHomeAuthState({ authenticated: false, google_sign_in_configured: true });
+        expect(google.hidden).toBe(false);
+        expect(google.disabled).toBe(false);
+        expect(document.getElementById('vonAuthRetryButton').hidden).toBe(true);
+    });
+
     test('resolved login reveals the application and removes the gate', () => {
         const authenticated = applyHomeAuthState({
             authenticated: true,
@@ -112,6 +135,7 @@ describe('home authentication gate', () => {
         const fetchImpl = jest.fn()
             .mockResolvedValueOnce(jsonResponse({
                 authenticated: false,
+                google_sign_in_configured: false,
                 browser_test_mode: { available: true },
             }))
             .mockResolvedValueOnce(jsonResponse({ success: true, authenticated: true }))
@@ -198,5 +222,94 @@ describe('home authentication gate', () => {
         expect(document.getElementById('vonAuthRetryButton').hidden).toBe(false);
         expect(document.getElementById('vonAuthenticationGateStatus').dataset.kind).toBe('error');
         expect(onAuthenticated).not.toHaveBeenCalled();
+    });
+});
+
+describe('authenticated home across tabs', () => {
+    const actor = { authenticated: true, user_concept_id: '#V#first', login_context: { generation: 'one' } };
+    let cleanup;
+    let fetchImpl;
+    let restart;
+    const signal = () => window.dispatchEvent(new StorageEvent('storage', {
+        key: 'von_current_user', newValue: JSON.stringify({ concept_id: '#V#first' }),
+    }));
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+    beforeEach(() => {
+        renderGate();
+        applyHomeAuthState(actor);
+        fetchImpl = jest.fn();
+        restart = jest.fn();
+        cleanup = guardHomeSession(actor, { fetchImpl, restart });
+    });
+
+    afterEach(() => cleanup?.());
+
+    test.each([
+        { authenticated: false },
+        { ...actor, user_concept_id: '#V#second' },
+        { ...actor, login_context: { generation: 'two' } },
+    ])('discard the previous page when the session changes to %j', async changed => {
+        let finish;
+        fetchImpl.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        signal();
+        expect(document.body.classList.contains('von-checking-session')).toBe(true);
+        fetchImpl.mockResolvedValueOnce(jsonResponse(changed));
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+        await flush();
+        expect(restart).toHaveBeenCalledTimes(1);
+        expect(document.body.textContent).not.toContain('Private application');
+        finish(jsonResponse(actor));
+        await flush();
+        expect(document.body.classList.contains('von-checking-session')).toBe(true);
+        expect(restart).toHaveBeenCalledTimes(1);
+    });
+
+    test('a hidden tab stays concealed until a fresh check on return', async () => {
+        const hidden = jest.spyOn(document, 'hidden', 'get');
+        try {
+            let finish;
+            fetchImpl.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+            signal();
+            hidden.mockReturnValue(true);
+            document.dispatchEvent(new Event('visibilitychange'));
+            finish(jsonResponse(actor));
+            await flush();
+            expect(document.body.classList.contains('von-checking-session')).toBe(true);
+
+            fetchImpl.mockResolvedValueOnce(jsonResponse(actor));
+            signal();
+            await flush();
+            expect(document.body.classList.contains('von-checking-session')).toBe(true);
+
+            hidden.mockReturnValue(false);
+            fetchImpl.mockResolvedValueOnce(jsonResponse(actor));
+            document.dispatchEvent(new Event('visibilitychange'));
+            expect(document.body.classList.contains('von-checking-session')).toBe(true);
+            await flush();
+            expect(document.body.classList.contains('von-checking-session')).toBe(false);
+            expect(restart).not.toHaveBeenCalled();
+        } finally {
+            hidden.mockRestore();
+        }
+    });
+
+    test('return from history requires a fresh check and preserves work through an outage', async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'theme' }));
+        expect(fetchImpl).not.toHaveBeenCalled();
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        expect(document.body.classList.contains('von-checking-session')).toBe(true);
+        fetchImpl.mockRejectedValueOnce(new Error('offline'));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        await flush();
+        expect(document.body.classList.contains('von-checking-session')).toBe(true);
+        const retry = document.querySelector('#vonSessionCheck button');
+        expect(retry.hidden).toBe(false);
+        fetchImpl.mockResolvedValueOnce(jsonResponse(actor));
+        retry.click();
+        await flush();
+        expect(document.body.classList.contains('von-checking-session')).toBe(false);
+        expect(document.body.textContent).toContain('Private application');
+        expect(restart).not.toHaveBeenCalled();
     });
 });

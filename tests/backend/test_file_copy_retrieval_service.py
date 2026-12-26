@@ -206,13 +206,15 @@ def test_fetch_file_copy_bytes_allows_org_scoped_actor_from_namespace(monkeypatc
 
 
 def test_legacy_jira_attributes_recover_without_widening_access(monkeypatch):
+    import hashlib
+
     from src.backend.services import computer_file_copy_service as svc
 
     attrs = {
         "source_system": "jira_attachment",
         "blob_key": "imports/legacy/file.pdf",
         "blob_backend": "s3",
-        "sha256": "a" * 64,
+        "sha256": hashlib.sha256(b"pdf").hexdigest(),
         "size_bytes": 3,
         "content_type": "application/pdf",
         "original_filename": "file.pdf",

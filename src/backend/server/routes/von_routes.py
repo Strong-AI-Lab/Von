@@ -414,6 +414,18 @@ def _release_request_turn_admission(
 
 
 @von_bp.after_request
+def _prevent_shared_response_reuse(response: Any) -> Any:
+    from ...services.shared_conversation_transactions import enabled
+
+    if enabled():
+        # A subsequent request can have a different actor, workspace or grant.
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        response.cache_control.public = False
+    return response
+
+
+@von_bp.after_request
 def _release_turn_admission_after_response(response: Any) -> Any:
     _release_request_turn_admission(response=response)
     token = getattr(g, _TURN_ADMISSION_CONTEXT_KEY, None)
@@ -1025,18 +1037,9 @@ def _get_effective_context_with_owned_conversation_recovery(
 
 
 def _get_current_chat_prompt_queue_scope() -> dict[str, str | None] | tuple[Any, int]:
-    try:
-        from ...security.access_control import (
-            LEGACY_IDENTITY_HEADER_ACTOR_SOURCE,
-            get_effective_user_concept_id_with_source,
-        )
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id, actor_source = get_effective_user_concept_id_with_source()
-        if actor_source == LEGACY_IDENTITY_HEADER_ACTOR_SOURCE:
-            user_concept_id = None
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
-
+    user_concept_id = get_authenticated_user_concept_id()
     if not isinstance(user_concept_id, str) or not user_concept_id.strip():
         return (
             jsonify(
@@ -5563,7 +5566,7 @@ def _resolve_tool_progress_state_from_scope_candidates(
 def upload_file_to_blob_store_and_vontology():
     """Upload a user-provided file into the configured blob store and register it in Vontology.
 
-    Security: user identity is derived server-side via get_effective_user_concept_id().
+    Security: require a bound actor before accessing private attachments.
 
     Multipart form-data:
       - file: the uploaded file
@@ -5581,14 +5584,8 @@ def upload_file_to_blob_store_and_vontology():
 
     from werkzeug.utils import secure_filename
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
-
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
-
-    if not isinstance(user_concept_id, str) or not user_concept_id.strip():
+    user_concept_id = _get_effective_user_concept_id_for_file_routes()
+    if user_concept_id is None:
         return (
             jsonify(
                 {
@@ -5604,15 +5601,21 @@ def upload_file_to_blob_store_and_vontology():
     # never bootstrap or repair the global ontology type as a side effect.
     # Check this before storing bytes so a missing release prerequisite cannot
     # leave an unreferenced blob behind.
-    from ...db.repositories.concepts_repository import ConceptsRepository
-    from ...security.access_control import bypass_access_control
+    from ...services.computer_file_copy_service import (
+        FILE_COPY_TYPE_ID,
+        FileCopyTypeUnavailable,
+        require_upload_type,
+    )
 
-    type_concept_id = "#V#computer_file_copy"
+    type_concept_id = FILE_COPY_TYPE_ID
     try:
-        with bypass_access_control():
-            file_copy_type = ConceptsRepository.find_one(
-                {"concept_id": type_concept_id}
-            )
+        require_upload_type()
+    except FileCopyTypeUnavailable:
+        return jsonify(
+            success=False,
+            error="file_copy_type_not_provisioned",
+            message="File uploads need site setup. Ask the operator to provision the file-copy type.",
+        ), 503
     except Exception as exc:
         current_app.logger.warning(
             "[files/upload] File-copy type read failed: %s",
@@ -5627,26 +5630,26 @@ def upload_file_to_blob_store_and_vontology():
             ),
             503,
         )
-    if not file_copy_type:
-        return (
-            jsonify(
-                {
-                    "success": False,
-                    "error": "file_copy_type_not_provisioned",
-                    "message": (
-                        "The computer-file-copy ontology type is not provisioned; "
-                        "upload cannot create global ontology infrastructure."
-                    ),
-                }
-            ),
-            503,
-        )
 
-    # Ensure the upload is associated with a stable chat session so it becomes part
-    # of the same persisted history that /von/generate uses.
-    if "session_id" not in session:
-        session["session_id"] = str(uuid.uuid4())
-    session_id = session["session_id"]
+    # Only the standalone upload writes an automatic receipt. A window selector
+    # must never fall through to the last conversation another tab opened.
+    from ...services.shared_conversation_service import has_active_invites
+
+    window_id = request.headers.get(_WINDOW_SESSION_HEADER_NAME)
+    try:
+        scope = get_effective_context(
+            window_id, dict(session), user_concept_id, require_known_window=True
+        )
+        session_id = scope.get("chat_session_id")
+        if session_id and has_active_invites(session_id=session_id):
+            return jsonify(success=False, error="private_conversation_required"), 409
+    except WindowSessionContextRecoveryUnavailable:
+        return jsonify(success=False, error="window_context_unavailable"), 503
+    except WindowSessionContextUnavailable:
+        return jsonify(success=False, error="window_context_unavailable"), 409
+    except Exception:
+        current_app.logger.exception("Could not verify upload conversation")
+        return jsonify(success=False, error="conversation_scope_unavailable"), 503
 
     if "file" not in request.files:
         return jsonify({"success": False, "error": "missing_file"}), 400
@@ -5674,6 +5677,14 @@ def upload_file_to_blob_store_and_vontology():
 
     sha256 = hashlib.sha256(data_bytes).hexdigest()
     size_bytes = len(data_bytes)
+
+    if not session_id:
+        session_id = str(uuid.uuid4())
+        _set_active_chat_session_for_request(
+            session_id=session_id,
+            user_concept_id=user_concept_id,
+            window_session_id=window_id,
+        )
 
     from ...services.blob_uploads import BlobUploadError, put_bytes_durable
 
@@ -5810,6 +5821,7 @@ def upload_file_to_blob_store_and_vontology():
     chat_history_recorded = _record_file_upload_in_chat_history(
         user_concept_id=user_concept_id.strip(),
         session_id=session_id,
+        scope=scope,
         original_filename=original_filename,
         content_type=content_type,
         size_bytes=size_bytes,
@@ -5820,7 +5832,7 @@ def upload_file_to_blob_store_and_vontology():
         file_copy_concept_id=instance_concept_id,
     )
 
-    organisation_concept_id = session.get("organisation_concept_id")
+    organisation_concept_id = scope.get("organisation_id")
     if (
         not isinstance(organisation_concept_id, str)
         or not organisation_concept_id.strip()
@@ -5892,6 +5904,7 @@ def _record_file_upload_in_chat_history(
     *,
     user_concept_id: str,
     session_id: str,
+    scope: Mapping[str, Any],
     original_filename: str,
     content_type: str | None,
     size_bytes: int,
@@ -5939,16 +5952,17 @@ def _record_file_upload_in_chat_history(
             + json.dumps(payload, ensure_ascii=False)
         )
 
-        chat_history_service.add_message_to_history(
-            user_concept_id,
-            session_id,
-            {"role": "user", "content": upload_summary},
-        )
-        chat_history_service.add_message_to_history(
-            user_concept_id,
-            session_id,
-            {"role": "assistant", "content": assistant_text},
-        )
+        for role, content in (("user", upload_summary), ("assistant", assistant_text)):
+            chat_history_service.add_message_to_history(
+                user_concept_id,
+                session_id,
+                {"role": role, "content": content},
+                namespace=scope.get("namespace"),
+                organisation_concept_id=scope.get("organisation_id"),
+                role_in_org=scope.get("role"),
+                use_session_defaults=False,
+                broadcast_to_shared=False,
+            )
         return True
     except Exception as exc:
         current_app.logger.warning(
@@ -5961,13 +5975,9 @@ _FILE_DELETE_CONFIRM_PHRASE = "DELETE FILE"
 
 
 def _get_effective_user_concept_id_for_file_routes() -> str | None:
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
-
+    user_concept_id = get_authenticated_user_concept_id()
     if not isinstance(user_concept_id, str) or not user_concept_id.strip():
         return None
     return user_concept_id.strip()
@@ -6053,7 +6063,7 @@ def preview_file_copy(file_copy_concept_id: str):
 def _serve_file_copy(file_copy_concept_id: str, *, preview: bool = False):
     """Download an uploaded file-copy by its Vontology concept id.
 
-    Security: user identity is derived server-side via get_effective_user_concept_id().
+    Security: require a bound actor before accessing private attachments.
     Access is restricted using canonical user visibility predicates on the file-copy concept.
 
     Path params:
@@ -12947,6 +12957,12 @@ def _generate_impl():  # pyright: ignore[reportGeneralTypeIssues]
                     invitee_history, user_concept_id
                 )
                 context = _merge_shared_histories(owner_history, invitee_history)
+
+                from ...services.conversation_image_service import invitee_messages
+                from ...services.shared_conversation_transactions import enabled
+
+                if enabled():
+                    context = invitee_messages(context)
             else:
                 context = owner_history
             _check_background_cancellation("chat-history lookup")
@@ -16266,12 +16282,9 @@ def _with_latest_history_llm_execution_summary(
 def history():
     """Retrieve chat history segments for the current user."""
     # SECURITY: derive user id server-side
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
 
     requested_session_id = request.args.get("session_id")
     if isinstance(requested_session_id, str) and requested_session_id.strip():
@@ -16397,6 +16410,12 @@ def history():
             owner_history = _apply_default_author(owner_history, owner_user_id)
             invitee_history = _apply_default_author(invitee_history, user_concept_id)
             canonical_history = _merge_shared_histories(owner_history, invitee_history)
+
+            from ...services.conversation_image_service import invitee_messages
+            from ...services.shared_conversation_transactions import enabled
+
+            if enabled():
+                canonical_history = invitee_messages(canonical_history)
         else:
             canonical_history = owner_history
 
@@ -16526,12 +16545,9 @@ def history():
 def history_cost_summary():
     """Return content-free conversation and actor-runtime cost estimates."""
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
     user_concept_id = _normalise_concept_id(user_concept_id)
     if not user_concept_id:
         return jsonify({"error": "Not authenticated"}), 401
@@ -16659,12 +16675,9 @@ def _build_transient_chat_history_payload(
 @von_bp.route("/history/debug", methods=["GET"])
 def history_debug():
     """Retrieve stored LLM debug data for a specific history entry."""
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
 
     if not isinstance(user_concept_id, str) or not user_concept_id.strip():
         return jsonify({"error": "Not authenticated"}), 401
@@ -16807,16 +16820,12 @@ def history_debug():
 def history_llm_call_log():
     """Return a paged persisted LLM prompt/response ledger for one request."""
 
+    from ...security.access_control import get_authenticated_user_concept_id
     from ...services.turn_execution_diagnostics_service import (
         get_turn_llm_call_log_payload,
     )
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
-
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
 
     if not isinstance(user_concept_id, str) or not user_concept_id.strip():
         return jsonify({"error": "Not authenticated"}), 401
@@ -16876,16 +16885,12 @@ def history_llm_call_log():
 def history_telemetry_locator():
     """Return a compact server-side locator for conversation turn telemetry."""
 
+    from ...security.access_control import get_authenticated_user_concept_id
     from ...services.conversation_telemetry_locator_service import (
         build_conversation_llm_telemetry_locator,
     )
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
-
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
 
     if not isinstance(user_concept_id, str) or not user_concept_id.strip():
         return jsonify({"error": "Not authenticated"}), 401
@@ -16982,12 +16987,9 @@ def history_telemetry_locator():
 def history_turn_failure_capsule():
     """Return one stored, bounded turn projection after exact auth checks."""
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
     user_concept_id = _normalise_concept_id(user_concept_id)
     if not user_concept_id:
         return jsonify({"error": "Not authenticated"}), 401
@@ -17098,6 +17100,7 @@ def history_turn_failure_capsule():
 def history_turn_telemetry_access():
     """Issue fresh actor-bound MCP read delegations for one exact turn."""
 
+    from ...security.access_control import get_authenticated_user_concept_id
     from ...services.conversation_telemetry_locator_service import (
         build_turn_telemetry_mcp_access_locator,
     )
@@ -17108,12 +17111,7 @@ def history_turn_telemetry_access():
         get_turn_execution_live_progress_payload,
     )
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
-
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
     user_concept_id = _normalise_concept_id(user_concept_id)
     if not user_concept_id:
         return jsonify({"error": "Not authenticated"}), 401
@@ -17460,9 +17458,9 @@ def history_backfill_spoken():
     - does not touch session `updated_at` (so it won't reorder session recency)
     """
 
-    from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-    user_concept_id = get_effective_user_concept_id()
+    user_concept_id = get_authenticated_user_concept_id()
     if not user_concept_id:
         return jsonify({"error": "Not authenticated"}), 401
 
@@ -17846,12 +17844,9 @@ def history_backfill_spoken():
 @von_bp.route("/history/length", methods=["GET"])
 def history_length():
     """Retrieve the chat history length for the current user."""
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
 
     if not user_concept_id:
         return jsonify({"history_length": 0, "authenticated": False})
@@ -17923,12 +17918,9 @@ def history_sessions():
             return active_session_id
         return None
 
-    try:
-        from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
-        user_concept_id = get_effective_user_concept_id()
-    except Exception:
-        user_concept_id = session.get("user_concept_id")
+    user_concept_id = get_authenticated_user_concept_id()
     if not user_concept_id:
         return jsonify({"authenticated": False, "sessions": []})
 
@@ -19028,8 +19020,10 @@ def set_chat_session():
 
     This enables the frontend to switch to a prior session and continue it.
     """
+    from ...security.access_control import get_authenticated_user_concept_id
+
     try:
-        user_concept_id = session.get("user_concept_id")
+        user_concept_id = get_authenticated_user_concept_id()
         if not user_concept_id:
             return jsonify({"error": "Not authenticated"}), 401
 
@@ -19094,6 +19088,9 @@ def set_chat_session():
         owner_user_id, invite = _resolve_shared_conversation_owner(
             user_concept_id=user_concept_id, session_id=session_id
         )
+        from ...services.shared_conversation_transactions import enabled
+
+        shared_store = enabled()
         owner_doc = None
         owner_namespace = None
         if owner_user_id and invite:
@@ -19109,12 +19106,15 @@ def set_chat_session():
             owner_doc = chat_history_service.find_chat_history_document_for_read(
                 coll, shared_query, projection
             )
-            if not owner_doc:
+            if not owner_doc and not shared_store:
                 shared_query = chat_history_service.build_chat_history_query(
                     user_id=owner_user_id,
                     session_id=session_id,
                     namespace=None,
                 )
+                # The unscoped legacy fallback must never select indexed rows
+                # belonging to another workspace.
+                shared_query["transcript_format"] = {"$exists": False}
                 owner_doc = chat_history_service.find_chat_history_document_for_read(
                     coll, shared_query, projection
                 )
@@ -19163,7 +19163,7 @@ def set_chat_session():
                 owner_history = _apply_default_author(owner_history, owner_user_id)
                 user_history = _apply_default_author(user_history, user_concept_id)
                 history = _merge_shared_histories(owner_history, user_history)
-                if owner_user_id and len(history) > len(owner_history):
+                if not shared_store and owner_user_id and len(history) > len(owner_history):
                     try:
                         chat_history_service.set_chat_history_for_session(
                             user_id=owner_user_id,
@@ -19188,6 +19188,11 @@ def set_chat_session():
                 if "timestamp" in out:
                     out["timestamp"] = _normalise_timestamp(out.get("timestamp"))
                 normalised_history.append(out)
+
+            if shared_store and invite and owner_doc is not None:
+                from ...services.conversation_image_service import invitee_messages
+
+                normalised_history = invitee_messages(normalised_history)
 
         # Switch active session (window-scoped if window session is present).
         # JVNAUTOSCI-1011: Store in window session context to avoid cross-window leaks.
@@ -19371,6 +19376,10 @@ def move_chat_session_org():
         - Shared invites for users not in target org are revoked
     """
     try:
+        from ...services.namespace_service import (
+            derive_actor_context_from_namespace,
+            derive_namespace_for_actor,
+        )
         from ...services.organisation_membership_service import (
             get_organisation_members,
             get_user_memberships,
@@ -19397,6 +19406,25 @@ def move_chat_session_org():
 
         if not target_org_id:
             return jsonify({"error": "target_organisation_id required"}), 400
+
+        from ...services import shared_conversation_transactions as transactions
+
+        if transactions.enabled():
+            from ...security.access_control import (
+                get_authenticated_user_concept_id,
+                get_effective_organisation_concept_id,
+            )
+
+            if get_authenticated_user_concept_id() != user_concept_id:
+                return jsonify(error="Not authenticated"), 401
+
+            response, status = transactions.move(
+                user_concept_id,
+                session_id,
+                get_effective_organisation_concept_id(),
+                target_org_id,
+            )
+            return jsonify(response), status
 
         # Verify user is a member of the target organisation
         memberships = get_user_memberships(user_concept_id)
@@ -19443,6 +19471,22 @@ def move_chat_session_org():
         current_org_id = _normalise_concept_id(doc.get("organisation_concept_id"))
         current_namespace = doc.get("namespace")
 
+        # Some older sessions only record the source in the namespace.
+        # Never treat a conflicting or unreadable source as Personal.
+        if doc.get("organisation_concept_id") is not None and not current_org_id:
+            return jsonify(error="Conversation organisation is invalid"), 409
+        if current_namespace is not None:
+            owner, namespace_org = derive_actor_context_from_namespace(current_namespace)
+            if (
+                owner != user_concept_id
+                or (current_org_id and namespace_org != current_org_id)
+                or (not namespace_org and current_namespace.strip().endswith(("@", "/")))
+            ):
+                return jsonify(error="Conversation scope is inconsistent"), 409
+            current_org_id = namespace_org
+        if current_org_id and current_org_id not in user_org_ids:
+            return jsonify(error="Source organisation membership required"), 403
+
         if current_org_id == target_org_id:
             return (
                 jsonify(
@@ -19456,7 +19500,7 @@ def move_chat_session_org():
             )
 
         # Derive new namespace for target organisation
-        target_namespace = _derive_namespace_for_user_org(
+        target_namespace = derive_namespace_for_actor(
             user_concept_id, target_org_id
         )
         if not target_namespace:
@@ -19472,7 +19516,10 @@ def move_chat_session_org():
         }
 
         # Check existing invites
-        active_invites = list_active_invites_for_session(session_id=session_id)
+        try:
+            active_invites = list_active_invites_for_session(session_id=session_id)
+        except RuntimeError:
+            return jsonify(error="Cannot verify conversation invitations"), 503
         invites_to_revoke = [
             inv
             for inv in active_invites
@@ -19490,7 +19537,12 @@ def move_chat_session_org():
                 reason=f"conversation_moved_to_{target_org_id}",
             )
 
-        # Update the conversation
+            if revoke_result.get("error") or revoke_result.get("revoked_count") != len(
+                invites_to_revoke
+            ):
+                return jsonify(error="Check invitations before retrying the move"), 503
+
+        # A second server may have moved this conversation during the checks.
         update_fields = {
             "namespace": target_namespace,
             "organisation_concept_id": target_org_id,
@@ -19508,9 +19560,21 @@ def move_chat_session_org():
         }
 
         result = coll.update_one(
-            {"_id": doc.get("_id")},
+            {
+                "_id": doc["_id"],
+                "user_id": user_concept_id,
+                "session_id": session_id,
+                "namespace": current_namespace,
+                "organisation_concept_id": doc.get("organisation_concept_id"),
+            },
             {"$set": update_fields, "$unset": unset_fields},
         )
+
+        if not result.matched_count:
+            return (
+                jsonify(error="Conversation changed. Check invitations before retrying."),
+                409,
+            )
 
         # Log the move operation
         log_episode(
@@ -21054,6 +21118,13 @@ def _clean_optional_text(value: Any) -> str | None:
 def _resolve_history_request_scope_hints(
     *, user_concept_id: str, effective_context: Mapping[str, Any]
 ) -> tuple[str | None, str | None]:
+    from ...services.shared_conversation_transactions import enabled
+
+    if enabled():
+        # Query parameters cannot select a workspace on a shared database.
+        org = _normalise_concept_id(effective_context.get("organisation_id"))
+        return _derive_namespace_for_user_org(user_concept_id, org), org
+
     requested_namespace = _clean_optional_text(request.args.get("namespace"))
     requested_org = _normalise_concept_id(request.args.get("organisation_concept_id"))
     effective_namespace = requested_namespace or _clean_optional_text(
@@ -21180,7 +21251,7 @@ def get_shared_conversation_invitees():
     Returns organisation-scoped users, ordered by relevance to session links.
     """
     try:
-        from ...security.access_control import get_effective_user_concept_id
+        from ...security.access_control import get_authenticated_user_concept_id
         from ...services import chat_history_service
         from ...services.organisation_membership_service import (
             get_organisation_members,
@@ -21189,7 +21260,7 @@ def get_shared_conversation_invitees():
         from ...services.concept_service import get_concept_by_concept_id
         from ...services.shared_conversation_service import get_invite_status_map
 
-        user_concept_id = get_effective_user_concept_id()
+        user_concept_id = get_authenticated_user_concept_id()
         if not user_concept_id:
             return jsonify({"error": "Not authenticated"}), 401
 
@@ -21308,8 +21379,10 @@ def get_shared_conversation_invitees():
 @von_bp.route("/api/shared_conversations/invite", methods=["POST"])
 def invite_to_shared_conversation():
     """Create a shared conversation invite for a session."""
+    from ...services.shared_conversation_transactions import ConversationUnavailable
+
     try:
-        from ...security.access_control import get_effective_user_concept_id
+        from ...security.access_control import get_authenticated_user_concept_id
         from ...services.organisation_membership_service import (
             get_organisation_members,
             get_user_memberships,
@@ -21317,7 +21390,7 @@ def invite_to_shared_conversation():
         from ...services.shared_conversation_service import create_invite
         from ...services.episode_logging_service import log_episode
 
-        user_concept_id = get_effective_user_concept_id()
+        user_concept_id = get_authenticated_user_concept_id()
         if not user_concept_id:
             return jsonify({"error": "Not authenticated"}), 401
 
@@ -21381,6 +21454,8 @@ def invite_to_shared_conversation():
         )
 
         return jsonify({"status": "ok", **result}), 200
+    except ConversationUnavailable:
+        return jsonify(error="Conversation not found"), 404
     except Exception as e:
         print(f"Error creating invite: {e}")
         return jsonify({"error": str(e)}), 500
@@ -21390,10 +21465,10 @@ def invite_to_shared_conversation():
 def list_shared_conversation_invites():
     """List incoming invites for the authenticated user."""
     try:
-        from ...security.access_control import get_effective_user_concept_id
+        from ...security.access_control import get_authenticated_user_concept_id
         from ...services.shared_conversation_service import list_invites_for_user
 
-        user_concept_id = get_effective_user_concept_id()
+        user_concept_id = get_authenticated_user_concept_id()
         if not user_concept_id:
             return jsonify({"error": "Not authenticated"}), 401
 
@@ -21435,11 +21510,11 @@ def list_shared_conversation_invites():
 def respond_shared_conversation_invite():
     """Accept or decline a shared conversation invite."""
     try:
-        from ...security.access_control import get_effective_user_concept_id
+        from ...security.access_control import get_authenticated_user_concept_id
         from ...services.shared_conversation_service import respond_to_invite
         from ...services.episode_logging_service import log_episode
 
-        user_concept_id = get_effective_user_concept_id()
+        user_concept_id = get_authenticated_user_concept_id()
         if not user_concept_id:
             return jsonify({"error": "Not authenticated"}), 401
 
@@ -21493,14 +21568,14 @@ def stream_shared_conversation():
     from flask import Response, stream_with_context
 
     try:
-        from ...security.access_control import get_effective_user_concept_id
+        from ...security.access_control import get_authenticated_user_concept_id
         from ...services.shared_conversation_service import (
             get_accepted_invite_for_user_session,
             resolve_conversation_owner,
         )
         from ...services.shared_conversation_stream_service import get_stream_service
 
-        user_concept_id = get_effective_user_concept_id()
+        user_concept_id = get_authenticated_user_concept_id()
         if not user_concept_id:
             return jsonify({"error": "Not authenticated"}), 401
 
@@ -21527,6 +21602,19 @@ def stream_shared_conversation():
         if not is_owner and not has_invite:
             return jsonify({"error": "Not authorized for this conversation"}), 403
 
+        from ...services import shared_conversation_transactions as transactions
+        from ...security.access_control import get_effective_organisation_concept_id
+
+        def current_binding():
+            return transactions.stream_binding(
+                user_concept_id, owner_id, session_id, get_effective_organisation_concept_id()
+            )
+
+        bound = transactions.enabled()
+        initial = current_binding() if bound else None
+        if bound and initial is None:
+            return jsonify(error="Not authorized for this conversation"), 403
+
         stream_service = get_stream_service()
         subscriber = stream_service.subscribe(
             session_id=session_id,
@@ -21536,6 +21624,8 @@ def stream_shared_conversation():
         def generate():
             try:
                 for event_data in stream_service.generate_events(subscriber):
+                    if bound and current_binding() != initial:
+                        break
                     yield event_data
             finally:
                 stream_service.unsubscribe(subscriber)
@@ -21831,10 +21921,10 @@ register_participant_profile_routes(von_bp)
 
 @von_bp.route("/history/read", methods=["POST"])
 def acknowledge_conversation_read():
-    from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
     from ...services.conversation_read_service import acknowledge
 
-    actor = get_effective_user_concept_id()
+    actor = get_authenticated_user_concept_id()
     if not actor:
         return jsonify(error="authentication_required"), 401
     payload = request.get_json(silent=True) or {}

@@ -19135,6 +19135,12 @@ def _conversation_transcript_page_source(**kwargs):
             payload={"scope": cursor_scope, "offset": source_next_offset},
             ttl_seconds=24 * 60 * 60,
         )
+    from ...services.conversation_image_service import invitee_messages
+    from ...services.shared_conversation_transactions import enabled
+
+    messages = page.get("messages", [])
+    if enabled() and access.get("access_mode") != "owner":
+        messages = invitee_messages(messages)
     payload = {
         "success": True,
         "schema_version": "conversation_transcript_page.v1",
@@ -19149,7 +19155,7 @@ def _conversation_transcript_page_source(**kwargs):
         },
         "access_mode": access.get("access_mode"),
         "history_owner_user_id": access.get("read_user_id"),
-        "messages": page.get("messages", []),
+        "messages": messages,
         "message_count": page.get("message_count"),
         "page_count": page.get("page_count"),
         "page_size": page_size,
@@ -19851,6 +19857,12 @@ def _chat_history_get_segments(**kwargs):
         segments, meta = result
     else:
         segments, meta = result, {"history_truncated": False}
+
+    from ...services.conversation_image_service import invitee_messages
+    from ...services.shared_conversation_transactions import enabled
+
+    if enabled() and access.get("access_mode") != "owner":
+        segments = [invitee_messages(segment) for segment in segments]
 
     meta_mapping = meta if isinstance(meta, Mapping) else {}
     session_name = _clean_optional_string(meta_mapping.get("session_name"))

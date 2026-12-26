@@ -12,16 +12,17 @@ from flask import jsonify, request, send_file, Response
 
 
 def register_image_routes(blueprint):
+    from ...services.computer_file_copy_service import FileCopyTypeUnavailable
     from ...services.conversation_image_service import (
         load_image,
         store_image,
         MAX_IMAGE_BYTES,
     )
-    from ...security.access_control import get_effective_user_concept_id
+    from ...security.access_control import get_authenticated_user_concept_id
 
     @blueprint.route("/api/images/upload", methods=["POST"])
     def upload_conversation_image():
-        actor = get_effective_user_concept_id()
+        actor = get_authenticated_user_concept_id()
         if not actor:
             return jsonify(error="authentication_required"), 401
         uploaded = request.files.get("file")
@@ -38,12 +39,17 @@ def register_image_routes(blueprint):
                 jsonify(success=True, uploaded=descriptor, image_attachment=descriptor),
                 201,
             )
+        except FileCopyTypeUnavailable:
+            return jsonify(
+                error="file_copy_type_not_provisioned",
+                message="File uploads need site setup. Ask the operator to provision the file-copy type.",
+            ), 503
         except ValueError as exc:
             return jsonify(error="invalid_image", message=str(exc)), 400
 
     @blueprint.route("/api/images/<path:concept_id>/original", methods=["GET"])
     def conversation_image_original(concept_id):
-        actor = get_effective_user_concept_id()
+        actor = get_authenticated_user_concept_id()
         if not actor:
             return jsonify(error="authentication_required"), 401
         try:
@@ -74,7 +80,9 @@ def register_image_routes(blueprint):
         from ...integrations.internal_mcp.gateway import InternalMCPGateway
         from ...integrations.internal_mcp.transport import InternalMCPTransport
 
-        actor = get_effective_user_concept_id()
+        actor = get_authenticated_user_concept_id()
+        if not actor:
+            raise PermissionError("Source unavailable.")
         binding = otter_archive_resource_binding_for_user(actor)
         if not binding:
             raise PermissionError("Source unavailable.")
@@ -160,7 +168,9 @@ def register_image_routes(blueprint):
         )
         from ...integrations.internal_mcp.catalogue import _run_async_compat
 
-        actor = get_effective_user_concept_id()
+        actor = get_authenticated_user_concept_id()
+        if not actor:
+            return jsonify(error="not_found"), 404
         binding = otter_archive_resource_binding_for_user(actor)
         if not binding:
             return jsonify(error="not_found"), 404

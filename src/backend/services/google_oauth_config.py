@@ -15,6 +15,25 @@ from ..utils.runtime_env import (
 )
 
 
+def google_oauth_client_credentials() -> tuple[str | None, str | None]:
+    """Resolve the same client settings for startup, sign-in and the home gate."""
+    client_id = load_secret_from_env_or_file(
+        "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_ID_FILE"
+    )
+    client_secret = load_secret_from_env_or_file(
+        "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_SECRET_FILE"
+    )
+    return client_id, client_secret
+
+
+def google_sign_in_configured() -> bool:
+    """Local configuration only. Never contact Google or inspect user bindings."""
+    try:
+        return all(google_oauth_client_credentials())
+    except UnicodeError:
+        return False
+
+
 def google_oauth_strict_startup_enabled() -> bool:
     """Return True when production-style OAuth startup validation is required."""
     return truthy(os.getenv("GOOGLE_OAUTH_STRICT_STARTUP"))
@@ -47,12 +66,7 @@ def collect_google_oauth_startup_errors() -> list[str]:
 
     errors: list[str] = []
 
-    client_id = load_secret_from_env_or_file(
-        "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_ID_FILE"
-    )
-    client_secret = load_secret_from_env_or_file(
-        "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_SECRET_FILE"
-    )
+    client_id, client_secret = google_oauth_client_credentials()
     redirect_uri = clean_env_value(os.getenv("GOOGLE_OAUTH_REDIRECT_URI"))
     dynamic_redirects_enabled = truthy(os.getenv("GOOGLE_OAUTH_ENABLE_DYNAMIC_REDIRECTS"))
     dynamic_redirects_override = truthy(

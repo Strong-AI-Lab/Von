@@ -3,6 +3,33 @@
 Tracking: [JVNAUTOSCI-2730](https://naoinstitute.atlassian.net/browse/JVNAUTOSCI-2730).
 Programme: JVNAUTOSCI-2615. Worker admission: JVNAUTOSCI-2593.
 
+## Shared database compatibility requirement
+
+An organisation may run several compatible application builds against one
+logical database, whether local or hosted. They must share a consistent file
+store and agree on the meaning and audience of common records. One logical
+database has one federation identity. Coordinate exports, job claims and
+conversation writes across its processes. Replacing a server must preserve
+that identity. A connection failure must never redirect writes to an unrelated
+database.
+
+Before admitting a new writer, test both write orders, reopening, concurrent
+updates, retry after restart and access revocation against disposable stores.
+A reader must preserve unfamiliar fields and refuse unsafe edits. In particular,
+an explicit concept `access_scope` may restrict otherwise sufficient relationship
+grants. A reader that cannot enforce it must exclude the concept from actor
+queries and federation, including on-demand retrieval. Denied lookups must not
+disclose existence. A build may omit advanced operations if it can safely
+interpret their effects or decline the affected access.
+
+Use federation between independently managed databases. Verify the configured
+SSH route and content retrieval without assuming any particular network
+provider. An ordinary chat request can select a permitted action. It cannot
+choose the authenticated actor, provision peer credentials or expand access.
+
+Follow the [shared storage checks](shared_storage.md) before connecting
+multiple writers to a single database and file store.
+
 ## Capability and decision
 
 Two independently backed Vons exchange explicitly selected person, organisation

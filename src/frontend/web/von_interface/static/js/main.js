@@ -18,6 +18,7 @@ import { evaluateServerHealthState } from './utils/serverHealthState.js';
 import { handleSelectConceptByIdDetail } from './utils/selectConceptByIdHandler.js';
 import {
   hasAuthenticatedVonActor,
+  guardHomeSession,
   applyHomeAuthUnavailable,
   initialiseHomeAuthentication,
   shouldClearHomeIdentityMirrors,
@@ -74,6 +75,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return;
   }
 
+  guardHomeSession(authStatus);
   initializeDomElements();
   initializeInfoPopup();
   applyExpertTabGuards();
@@ -81,9 +83,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupTabNavigation();
   setupSettingsFrameResizing();
   initialiseCopyJsonButtonPreCopyState();
-
-  // Initialize global search UI (JVNAUTOSCI-550)
-  setupVontologySearchUI();
 
   // Dynamic positioning: calculate header height and position tabs accordingly
   setupDynamicLayout();
@@ -96,11 +95,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     applyHomeAuthUnavailable(new Error(`Organisation context could not be confirmed. ${error.message}`));
     return;
   }
-  let releaseOutageDraft = preserveOutageDraft(getCurrentNamespace);
-  document.addEventListener('orgSwitched', () => {
+  // Search immediately counts removed conversations in the selected workspace.
+  setupVontologySearchUI();
+  const draftNamespace = () => {
+    const namespace = getCurrentNamespace();
+    const actor = authStatus.user_concept_id;
+    return namespace === actor || namespace?.startsWith(actor + '@') ? namespace : null;
+  };
+  let releaseOutageDraft = preserveOutageDraft(draftNamespace);
+  const rebindDraft = () => {
     releaseOutageDraft?.();
-    releaseOutageDraft = preserveOutageDraft(getCurrentNamespace);
-  });
+    releaseOutageDraft = preserveOutageDraft(draftNamespace);
+  };
+  document.addEventListener('orgSwitched', rebindDraft);
+  document.addEventListener('orgSwitchFailed', rebindDraft);
   loadDeferredSettingsFrame();
 
   // JVNAUTOSCI-954: report bounded, client-reported capability hints (speech/audio)

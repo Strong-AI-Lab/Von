@@ -95,6 +95,7 @@ def test_get_effective_user_concept_id_caches_validated_header(monkeypatch) -> N
             assert (
                 access_control.get_effective_user_concept_id() == "#V#michael_witbrock"
             )
+            assert access_control.get_authenticated_user_concept_id() is None
         finally:
             access_control._HEADER_CACHE.reset(cache_token)
 
@@ -186,8 +187,11 @@ def test_explicit_anonymous_actor_suppresses_ambient_identity_without_a_source(
                 None,
                 None,
             )
+            assert access_control.get_authenticated_user_concept_id() is None
             assert access_control.get_effective_organisation_concept_id() is None
             assert access_control.should_enforce_access_control() is True
+        with access_control.override_current_actor("#V#trusted", None):
+            assert access_control.get_authenticated_user_concept_id() == "#V#trusted"
 
         assert access_control.get_effective_user_concept_id() == "#V#ambient_user"
 
@@ -591,3 +595,79 @@ def test_window_session_personal_context_does_not_inherit_flask_organisation() -
         session["organisation_concept_id"] = "#V#other_tab_org"
 
         assert access_control.get_effective_organisation_concept_id() is None
+
+
+@pytest.mark.parametrize("marker", [None, {}, {"mode": "future"}])
+def test_unrecognised_access_scope_never_inherits_legacy_grants(monkeypatch, marker):
+    import mongomock
+
+    from src.backend.db.repositories.concepts_repository import ConceptsRepository
+    from src.backend.security import access_control as access
+
+    coll = mongomock.MongoClient().db.concepts
+    monkeypatch.setattr(ConceptsRepository, "collection", staticmethod(lambda: coll))
+    monkeypatch.setattr(access, "get_concepts_collection", lambda: coll)
+    hidden = "#V#guarded_note"
+    visible = "#V#ordinary_note"
+    grants = {"specific_to_user": ["#V#reader"], "specific_to_org": ["#V#lab"]}
+    doc = {"concept_id": hidden, "access_scope": marker, "relationships": grants}
+    coll.insert_many([doc, {"concept_id": visible, "relationships": grants}])
+
+    for user, org in [
+        ("#V#reader", "#V#lab"),
+        ("#V#reader", "#V#other"),
+        ("#V#peer", "#V#lab"),
+    ]:
+        with access.override_current_actor(user, org):
+            assert access.can_access_concept(visible)
+            assert not access.can_access_concept(hidden)
+            assert access.filter_accessible_concept_ids([hidden, visible]) == {visible}
+            assert access.sanitize_concept_document(doc) is None
+            assert access.describe_concept_access(hidden)["exists"] is False
+            assert (
+                ConceptsRepository.find_one({"concept_id": hidden}, {"_id": 1}) is None
+            )
+            assert ConceptsRepository.count_documents({}) == 1
+            assert list(ConceptsRepository.aggregate([{"$count": "n"}])) == [{"n": 1}]
+            result = ConceptsRepository.update_one(
+                {"concept_id": hidden}, {"$set": {"name": "changed"}}
+            )
+            assert result.matched_count == 0
+    assert "name" not in coll.find_one({"concept_id": hidden})
+
+
+def test_signed_concept_lookup_hides_unsupported_scope(isolated_window_session_db):
+    import mongomock
+
+    from src.backend.db.mongo_client import get_db
+    from src.backend.server.routes.concept_routes import concept_bp
+
+    db = get_db()
+    assert isinstance(db.client, mongomock.MongoClient)
+    app = Flask(__name__)
+    app.config.update(TESTING=True, SECRET_KEY="isolated-test-only")
+    app.register_blueprint(concept_bp, url_prefix="/api/concepts")
+    actor = "#V#reader"
+    db.concepts.insert_one(
+        {"concept_id": actor, "relationships": {"is_an_instance_of": ["#V#person"]}}
+    )
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session.update(user_concept_id=actor, auth_provider="browser_test_fixture")
+    path = "/api/concepts/%23V%23sample_record"
+    missing = client.get(path)
+    assert missing.status_code == 404
+    db.concepts.insert_one(
+        {
+            "concept_id": "#V#sample_record",
+            "name": "Synthetic protected title",
+            "relationships": {"specific_to_user": [actor]},
+            "access_scope": {"mode": "future"},
+        }
+    )
+    protected = client.get(path)
+    assert (protected.status_code, protected.data) == (404, missing.data)
+    db.concepts.update_one(
+        {"concept_id": "#V#sample_record"}, {"$unset": {"access_scope": ""}}
+    )
+    assert client.get(path).status_code == 200

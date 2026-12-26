@@ -7,6 +7,7 @@ from datetime import datetime
 
 from bson import ObjectId
 
+from ...security.visibility_predicates import supported_concept_scope
 from .protocol import MAX_RECORDS, digest, peer_config
 
 CLAIM_FIELDS = frozenset(
@@ -126,7 +127,7 @@ def collect_records(db, config: dict, peer: str) -> list[dict]:
     concepts = {
         d["concept_id"]: d
         for d in db["concepts"].find(
-            {"concept_id": {"$in": sorted(references)}},
+            {"concept_id": {"$in": sorted(references)}, **supported_concept_scope()},
             {
                 "concept_id": 1,
                 "relationships": 1,

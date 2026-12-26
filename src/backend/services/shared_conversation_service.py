@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from pymongo import ASCENDING, DESCENDING
 
 from ..db.mongo_client import get_db
+from . import shared_conversation_transactions as transactions
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,17 @@ def create_invite(
 
     invite_id = str(uuid.uuid4())
     now = _utcnow()
+    if transactions.enabled():
+        invitation = {
+            "invite_id": invite_id,
+            "session_id": session_id,
+            "inviter_user_id": inviter_user_id,
+            "invitee_user_id": invitee_user_id,
+            "organisation_concept_id": organisation_concept_id,
+            "created_at": now,
+            "updated_at": now,
+        }
+        return transactions.create(coll, invitation)
 
     existing = coll.find_one(
         {
@@ -218,6 +230,9 @@ def list_invites_for_user(
     if isinstance(session_id, str) and session_id.strip():
         query["session_id"] = session_id.strip()
 
+    if transactions.enabled():
+        bound = min(limit, 200) if isinstance(limit, int) and limit > 0 else None
+        return transactions.visible_invites(coll, query, limit=bound)
     cursor = coll.find(query, {"_id": 0}).sort("updated_at", DESCENDING)
     if isinstance(limit, int) and limit > 0:
         cursor = cursor.limit(min(limit, 200))
@@ -235,6 +250,16 @@ def get_accepted_invite_for_user_session(
         return None
     if not isinstance(session_id, str) or not session_id.strip():
         return None
+
+    if transactions.enabled():
+        from ..security.access_control import get_effective_organisation_concept_id
+
+        return transactions.accepted(
+            coll,
+            user_concept_id.strip(),
+            session_id.strip(),
+            get_effective_organisation_concept_id(),
+        )
 
     doc = coll.find_one(
         {
@@ -278,14 +303,14 @@ def list_accepted_invites_for_user_sessions(
     coll = _get_collection()
     if coll is None:
         raise RuntimeError("Shared conversation invite storage is unavailable.")
-    cursor = coll.find(
-        {
-            "invitee_user_id": actor,
-            "status": "accepted",
-            "session_id": {"$in": unique_session_ids},
-        },
-        {"_id": 0},
-    )
+    query = {
+        "invitee_user_id": actor,
+        "status": "accepted",
+        "session_id": {"$in": unique_session_ids},
+    }
+    if transactions.enabled():
+        return transactions.visible_invites(coll, query)
+    cursor = coll.find(query, {"_id": 0})
     return [dict(row) for row in cursor if isinstance(row, Mapping)]
 
 
@@ -384,7 +409,16 @@ def list_accepted_invites_for_user_page(
             {"$project": {"_id": 0}},
         ]
     )
-    rows = [dict(row) for row in coll.aggregate(pipeline) if isinstance(row, Mapping)]
+    if transactions.enabled():
+        # The visible page boundary must ignore inaccessible records.
+        rows = transactions.visible_invites(
+            coll,
+            pipeline[0]["$match"],
+            page_pipeline=[stage for stage in pipeline[1:] if "$limit" not in stage],
+            limit=safe_page_size + 1,
+        )
+    else:
+        rows = [dict(row) for row in coll.aggregate(pipeline) if isinstance(row, Mapping)]
     has_more = len(rows) > safe_page_size
     page = rows[:safe_page_size]
     next_position = None
@@ -434,13 +468,14 @@ def get_invite_status_map(*, session_id: str, invitee_ids: List[str]) -> Dict[st
     if not invitee_ids:
         return {}
 
-    cursor = coll.find(
-        {
-            "session_id": session_id,
-            "invitee_user_id": {"$in": invitee_ids},
-        },
-        {"_id": 0, "invitee_user_id": 1, "status": 1},
-    )
+    query = {"session_id": session_id, "invitee_user_id": {"$in": invitee_ids}}
+    if transactions.enabled():
+        from ..security.access_control import get_authenticated_user_concept_id
+
+        query["inviter_user_id"] = get_authenticated_user_concept_id()
+        cursor = transactions.visible_invites(coll, query)
+    else:
+        cursor = coll.find(query, {"_id": 0, "invitee_user_id": 1, "status": 1})
 
     status_map: Dict[str, str] = {}
     for doc in cursor:
@@ -479,6 +514,11 @@ def respond_to_invite(
         "invitee_user_id": user_concept_id,
         "status": "pending",
     }
+    if transactions.enabled():
+        from ..security.access_control import get_effective_organisation_concept_id
+
+        org = get_effective_organisation_concept_id()
+        return transactions.respond(coll, match, update, org)
     result = coll.update_one(match, {"$set": update})
     if getattr(result, "matched_count", 0) <= 0:
         return None
@@ -532,6 +572,9 @@ def revoke_invites_for_session(
     if exclude_set:
         query["invitee_user_id"] = {"$nin": list(exclude_set)}
 
+    if transactions.enabled():
+        return transactions.revoke(coll, query, reason)
+
     # Get the invitees being revoked before updating
     cursor = coll.find(query, {"_id": 0, "invitee_user_id": 1, "invite_id": 1})
     affected = [(doc.get("invitee_user_id"), doc.get("invite_id")) for doc in cursor]
@@ -560,6 +603,17 @@ def revoke_invites_for_session(
     }
 
 
+def has_active_invites(*, session_id: str) -> bool:
+    """Check for any pending or accepted audience, distinguishing store failure."""
+    coll = _get_collection()
+    if coll is None:
+        raise RuntimeError("Conversation invitations unavailable")
+    return coll.find_one(
+        {"session_id": session_id, "status": {"$in": ["pending", "accepted"]}},
+        {"_id": 1},
+    ) is not None
+
+
 def list_active_invites_for_session(*, session_id: str) -> List[Dict[str, Any]]:
     """List all pending or accepted invites for a session.
 
@@ -571,12 +625,12 @@ def list_active_invites_for_session(*, session_id: str) -> List[Dict[str, Any]]:
     Returns:
         List of invite documents (excluding _id)
     """
-    coll = _get_collection()
-    if coll is None:
-        return []
-
     if not isinstance(session_id, str) or not session_id.strip():
         return []
+
+    coll = _get_collection()
+    if coll is None:
+        raise RuntimeError("Conversation invitations unavailable")
 
     cursor = coll.find(
         {

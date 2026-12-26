@@ -15,7 +15,7 @@ def test_history_exposes_conversation_situation_without_message_segments(
     }
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -74,7 +74,7 @@ def test_history_projects_terminal_concept_q_and_a_carrier_state(monkeypatch):
     from src.backend.server.routes import von_routes
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -140,7 +140,7 @@ def test_history_projects_retryable_initial_concept_q_and_a_question(monkeypatch
         },
     }
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -205,7 +205,7 @@ def test_history_endpoint_returns_compact_debug_refs_without_hydration(monkeypat
     }
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -304,7 +304,7 @@ def test_history_endpoint_projects_reference_manifest_for_legacy_turn(monkeypatc
     evidence_id = "ev_legacy_history_evidence"
     instance_id = "bd571204-d0ac-43e6-8764-11d757c37d35"
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -378,7 +378,7 @@ def test_history_endpoint_projects_bounded_latest_llm_credential_summary(monkeyp
     from src.backend.server.routes.von_routes import von_bp
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -544,7 +544,7 @@ def test_history_debug_returns_stored_turn_execution_diagnostics(monkeypatch):
     calls: dict[str, object] = {}
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(
@@ -613,7 +613,7 @@ def test_history_debug_uses_org_hint_to_upgrade_bare_namespace(monkeypatch):
     calls: dict[str, object] = {}
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
     monkeypatch.setattr(

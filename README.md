@@ -200,6 +200,49 @@ is rejected for authentication, quota, or rate limiting, and marks the model
 footer with `backup key` when it succeeds. It does not switch provider or model.
 Never commit `.env`.
 
+### Prepare Google sign-in
+
+Use the Google OAuth settings in [`.env.template`](.env.template) and a strong
+private `FLASK_SECRET_KEY`. Register the same callback in Google and in
+`GOOGLE_OAUTH_REDIRECT_URI`. Match the browser origin exactly, including the
+port. For example, the default macOS launcher uses
+`http://localhost:5001/von/api/auth/google/callback`. For a hosted site use
+HTTPS and `GOOGLE_OAUTH_STRICT_STARTUP=1`.
+
+If the home page says Google sign-in needs setup, check
+`GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. For their
+`_FILE` alternatives, use nonempty UTF-8 files readable by the server
+account. Restart Von after changing settings and choose **Retry status check**.
+The home page checks whether both values are available. Verify the credentials
+and callback by completing sign-in with an authorised account.
+
+Follow the [explicit login binding instructions](docs/engineering/access_control_and_namespaces.md#operator-migration-and-recovery).
+A contact address alone grants no access.
+
+### Enable file uploads on a new store
+
+For chat attachments, configure a durable blob store. For a single local server,
+set `VON_BLOB_STORE_BACKEND=local` and set `VON_BLOB_STORE_LOCAL_ROOT` to a
+persistent directory private to the server account. Back up the files with
+the database.
+
+As the site operator, check the selected database, then preview the shared
+type definitions needed by the upload service.
+
+```sh
+pdm run python -m src.backend.utilities.provision_file_uploads
+```
+
+If the preview lists missing definitions, review them and repeat the command
+with `--apply --approved`. The command creates the computer file copy type
+under the existing information store type or under Thing. It can create Thing
+on an empty store. It stops on incompatible definitions and leaves existing
+concepts in place. After an interruption, rerun the preview to see what remains.
+Check for `"ready": true`. This confirms only the type definitions. To verify
+storage, attach a small PDF to a private conversation. Sign out and sign in
+again, then reopen the conversation and compare the downloaded bytes with
+the original.
+
 ### Run Von
 
 Before starting Von, make sure the configured MongoDB service and the selected

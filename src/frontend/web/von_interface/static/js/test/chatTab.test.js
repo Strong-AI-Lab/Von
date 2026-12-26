@@ -2762,6 +2762,15 @@ describe('loadChatHistory degraded handling', () => {
         expect(fetch.mock.calls.filter(([url]) => url.startsWith('/von/history?'))).toHaveLength(2);
     });
 
+    test.each([401, 403, 404])('a %i response clears the previously visible transcript', async (status) => {
+        __testOnly_setDisplayedHistorySession('session-1');
+        global.fetch = jest.fn(async (url) => String(url).startsWith('/von/history?')
+            ? { ok: false, status, json: async () => ({ error: 'Unavailable' }) }
+            : { ok: true, json: async () => ({}) });
+        expect(await __testOnly_loadChatHistory({ segments: 1 })).toBe(false);
+        expect(document.getElementById('scrollableField').textContent).not.toContain('Kept content');
+    });
+
     test('preserves rendered history and surfaces a banner when the backend reports degraded history', async () => {
         __testOnly_setDisplayedHistorySession('session-1');
         global.fetch = jest.fn((url) => {
@@ -10226,6 +10235,48 @@ describe('chat session composer state', () => {
         delete global.fetch;
     });
 
+    test('no-store history must be fetched again even with unchanged turn counts', async () => {
+        __testOnly_resetHistoryUiState();
+        const sessions = ['protected-a', 'other-b'].map(session_id => ({
+            session_id, message_count: 1, last_message_at: '2026-08-01T20:00:00Z'
+        }));
+        __testOnly_setSessionTabsCache(sessions);
+        const marker = 'earlier protected response';
+        let allowed = true;
+        let reads = 0;
+        global.fetch = jest.fn(async (url, options) => {
+            const path = String(url);
+            const response = (data, status = 200) => ({
+                ok: status === 200, status,
+                headers: new Headers({ 'Cache-Control': 'private, no-store' }),
+                json: async () => data
+            });
+            if (path.startsWith('/von/api/session/set_chat_session')) {
+                return response({ session_id: JSON.parse(options.body).session_id });
+            }
+            if (path.startsWith('/von/history?')) {
+                const first = path.includes('protected-a');
+                if (first) reads++;
+                if (first && !allowed) return response({ error: 'Unavailable' }, 403);
+                return response({
+                    history: [{ role: 'user', content: first ? marker : 'other' }],
+                    segments_returned: 1, total_segments: 1, has_more_history: false
+                });
+            }
+            return response({ sessions, session_links: {} });
+        });
+        const field = document.getElementById('scrollableField');
+        await switchToChatSession('protected-a');
+        expect(field.textContent).toContain(marker);
+        await switchToChatSession('other-b');
+        expect(field.textContent).not.toContain(marker);
+        const previous = reads;
+        allowed = false;
+        await switchToChatSession('protected-a');
+        expect(field.textContent).not.toContain(marker);
+        expect(reads).toBeGreaterThan(previous);
+    });
+
     test('a late prior switch cannot replace a canonical empty selected session', async () => {
         jest.useFakeTimers();
         try {
@@ -10773,6 +10824,8 @@ describe('chat session composer state', () => {
     });
 
     test('an unnamed conversation renders its date without an id label and remains selectable', async () => {
+        // Keep both fixtures inside the recent-history window.
+        jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-22T12:00:00Z'));
         global.fetch = jest.fn((url, options = {}) => {
             if (typeof url === 'string' && url.startsWith('/von/history/sessions')) {
                 return Promise.resolve({

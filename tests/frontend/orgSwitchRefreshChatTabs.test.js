@@ -8,6 +8,7 @@ jest.mock('../../src/frontend/web/von_interface/static/js/apiService.js', () => 
     getJsonDetailed: jest.fn(),
     getUserContext: jest.fn(() => ({ user_id: '#V#michael_witbrock', org_id: '#V#test_org' })),
     postJson: jest.fn(async () => ({ status: 'updated', namespace: '#V#michael_witbrock@test_org' })),
+    ensureUniqueWindowSessionId: jest.fn(async () => 'test-window-session-id'),
     getWindowSessionId: jest.fn(() => 'test-window-session-id'),
     WINDOW_SESSION_HEADER: 'X-Window-Session-ID'
 }));
@@ -84,7 +85,7 @@ describe('org switch conversation isolation', () => {
         await window.refreshChatSessionTabsForOrgSwitch();
 
         expect(global.fetch).toHaveBeenCalledWith(
-            '/von/history/sessions?limit=200&summary=light&agent_visibility=exclude&keep_newest_agent_created=true&recent_window_days=30',
+            '/von/history/sessions?limit=200&summary=light&include_imported=false&agent_visibility=exclude&keep_newest_agent_created=true&recent_window_days=30',
             expect.objectContaining({ signal: expect.any(AbortSignal) })
         );
     });

@@ -73,7 +73,10 @@ def store_image(
     content_type: str | None = None,
 ) -> dict[str, Any]:
     from .blob_uploads import put_bytes_durable
-    from .computer_file_copy_service import create_computer_file_copy_instance
+    from .computer_file_copy_service import (
+        create_computer_file_copy_instance,
+        require_upload_type,
+    )
     from werkzeug.utils import secure_filename
 
     if not user_concept_id:
@@ -94,6 +97,7 @@ def store_image(
     )
     if existing:
         return load_image(existing["concept_id"], user_concept_id)[0]
+    require_upload_type()
     safe_name = secure_filename(filename)[:160] or "image.png"
     owner_hash = hashlib.sha256(user_concept_id.encode()).hexdigest()
     stored = put_bytes_durable(
@@ -115,6 +119,8 @@ def store_image(
         blob_uri=stored.ref.uri,
         visibility_scope_mode="user_only_default",
         metadata_in_attributes=True,
+        allow_type_creation=False,
+        maintain_relationship_inverses=False,
         metadata={
             "conversation_image": True,
             "width": info.get("width"),
@@ -342,3 +348,17 @@ def crop_image(
             },
         },
     )
+
+
+def invitee_messages(messages):
+    """An invitation to read a transcript does not grant the owner's files.
+
+    Omit descriptors, including filenames, storage references and provenance.
+    Never change messages that may later be persisted or shown to the owner.
+    """
+    return [
+        {key: value for key, value in message.items() if key != "image_attachments"}
+        if isinstance(message, dict) and "image_attachments" in message
+        else message
+        for message in messages
+    ]

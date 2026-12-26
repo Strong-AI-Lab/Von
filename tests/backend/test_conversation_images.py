@@ -22,6 +22,7 @@ def test_upload_preserves_original_filename_but_uses_safe_blob_key(monkeypatch):
     from src.backend.services import blob_uploads, computer_file_copy_service
     from src.backend.db.repositories.concepts_repository import ConceptsRepository
 
+    monkeypatch.setattr(computer_file_copy_service, "require_upload_type", lambda: None)
     queries, blobs, records = [], [], []
     monkeypatch.setattr(
         ConceptsRepository, "find_one", lambda query, *a: queries.append(query)

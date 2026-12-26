@@ -83,6 +83,10 @@ body.von-signed-out {
     padding: 32px 20px;
 }
 
+/* Hide detached chat panels and overlays as well as the main app. */
+body.von-checking-session > :not(#vonSessionCheck) { display: none !important; }
+#vonSessionCheck { gap: 1rem; flex-wrap: wrap; }
+
 .von-authentication-gate[hidden],
 #vonAuthenticatedApp[hidden] {
     display: none;

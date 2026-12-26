@@ -271,7 +271,7 @@ def test_cost_route_uses_trusted_scope_and_requires_conversation_access(monkeypa
 
     captured: dict = {}
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#actor",
     )
     monkeypatch.setattr(

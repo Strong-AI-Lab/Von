@@ -114,10 +114,18 @@ export function applyHomeAuthState(authStatus, { documentObject = document } = {
   if (browserTestButton) {
     browserTestButton.hidden = authenticated || authStatus?.browser_test_mode?.available !== true;
   }
-  if (retryButton) retryButton.hidden = true;
+  const googleButton = documentObject.getElementById('vonGoogleLoginButton');
+  const needsSetup = !authenticated && authStatus?.google_sign_in_configured === false;
+  if (googleButton) googleButton.hidden = needsSetup;
+  if (retryButton) retryButton.hidden = !needsSetup;
 
   if (!authenticated) {
     setGateBusy(documentObject, false);
+    if (needsSetup) {
+      if (googleButton) googleButton.disabled = true;
+      setGateMessage(documentObject, 'Google sign-in needs site setup. Contact the site operator, then retry.', 'error');
+      return false;
+    }
     setGateMessage(
       documentObject,
       authStatus?.authenticated === true
@@ -228,7 +236,7 @@ function bindHomeAuthActions({
     }
   }
 
-  if (!googleButton || googleButton.dataset.authBound === 'true') return;
+  if (!googleButton || googleButton.hidden || googleButton.dataset.authBound === 'true') return;
   googleButton.dataset.authBound = 'true';
   googleButton.addEventListener('click', () => {
     const popup = openGoogleLoginPopup(windowObject);
@@ -321,4 +329,88 @@ export async function initialiseHomeAuthentication({
     });
     return null;
   }
+}
+
+// An already initialised tab owns drafts, history and panels for one login.
+// A storage event only signals a possible change. Never trust its payload.
+export function guardHomeSession(initial, {
+  windowObject = window,
+  documentObject = document,
+  fetchImpl,
+  restart = () => windowObject.location.replace('/von/'),
+} = {}) {
+  const body = documentObject.body;
+  const panel = documentObject.createElement('section');
+  panel.id = 'vonSessionCheck';
+  panel.className = 'von-authentication-gate';
+  panel.hidden = true;
+  const status = documentObject.createElement('p');
+  status.setAttribute('role', 'status');
+  const retry = documentObject.createElement('button');
+  retry.type = 'button';
+  retry.textContent = 'Retry status check';
+  panel.append(status, retry);
+  body.append(panel);
+
+  let generation = 0;
+  let retired = false;
+  function conceal() {
+    generation++;
+    body.classList.add('von-checking-session');
+    panel.hidden = false;
+    retry.hidden = true;
+    status.textContent = 'Checking your session…';
+  }
+
+  async function verify() {
+    if (retired) return;
+    conceal();
+    const check = generation;
+    let current;
+    try {
+      current = await fetchHomeAuthStatus({ fetchImpl, windowObject });
+    } catch {
+      if (check !== generation) return;
+      status.textContent = 'Unable to check your session. Your work is hidden until you reconnect.';
+      retry.hidden = false;
+      return;
+    }
+    if (check !== generation) return;
+    if (!hasAuthenticatedVonActor(current)
+        || current.user_concept_id !== initial.user_concept_id
+        || current.login_context?.generation !== initial.login_context?.generation) {
+      retired = true;
+      dispose();
+      body.replaceChildren(panel);
+      status.textContent = 'Your session changed. Reopening Von…';
+      restart();
+      return;
+    }
+    if (documentObject.hidden) return;
+    panel.hidden = true;
+    body.classList.remove('von-checking-session');
+  }
+
+  const storage = event => {
+    if (event.key === 'von_current_user' || event.key === null) void verify();
+  };
+  const restore = event => { if (event.persisted) void verify(); };
+  const visibility = () => {
+    if (documentObject.hidden) conceal();
+    else void verify();
+  };
+  retry.addEventListener('click', verify);
+  windowObject.addEventListener('storage', storage);
+  windowObject.addEventListener('pagehide', conceal);
+  windowObject.addEventListener('pageshow', restore);
+  documentObject.addEventListener('visibilitychange', visibility);
+  function dispose() {
+    generation++;
+    retry.removeEventListener('click', verify);
+    windowObject.removeEventListener('storage', storage);
+    windowObject.removeEventListener('pagehide', conceal);
+    windowObject.removeEventListener('pageshow', restore);
+    documentObject.removeEventListener('visibilitychange', visibility);
+  }
+  return dispose;
 }

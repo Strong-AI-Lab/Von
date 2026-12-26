@@ -96,6 +96,7 @@ def test_add_message_to_history_explicit_namespace_override_controls_write_and_r
     mock_rag = MagicMock()
     mock_rag.upsert_documents.return_value = (1, 0)
 
+    mock_coll.update_one.return_value.matched_count = 0
     target_namespace = "#V#michael_witbrock@university_of_auckland_strong_ai_lab"
     target_org = "#V#university_of_auckland_strong_ai_lab"
 
@@ -129,8 +130,11 @@ def test_add_message_to_history_explicit_namespace_override_controls_write_and_r
     _, rag_kwargs = mock_rag.upsert_documents.call_args
     assert rag_kwargs.get("namespace") == target_namespace
 
-    update_args, _ = mock_coll.update_one.call_args_list[0]
-    set_on_insert = update_args[1]["$setOnInsert"]
+    [set_on_insert] = [
+        args[1]["$setOnInsert"]
+        for args, kwargs in mock_coll.update_one.call_args_list
+        if kwargs.get("upsert")
+    ]
     assert set_on_insert["namespace"] == target_namespace
     assert set_on_insert["organisation_concept_id"] == target_org
     assert set_on_insert["role_in_org"] == "member"

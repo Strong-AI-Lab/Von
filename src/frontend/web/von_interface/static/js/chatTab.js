@@ -6360,6 +6360,12 @@ function initializeConversationSituationPanel() {
     _renderConversationSituationForActiveSession();
 }
 
+function historyMustBeRevalidated(response) {
+    const directives = response?.headers?.get?.('Cache-Control') || '';
+    return /(?:^|,)\s*no-store\s*(?:,|$)/i.test(directives)
+        || [401, 403, 404].includes(response?.status);
+}
+
 function updateSessionHistoryCache(sessionId, history, meta = {}) {
     const sid = String(sessionId || '').trim();
     if (!sid || !Array.isArray(history)) {
@@ -28794,6 +28800,10 @@ async function switchToChatSession(sessionId, options = {}) {
                 if (!isCurrentSelection()) {
                     return finishSupersededSwitch();
                 }
+                if (historyMustBeRevalidated(response)) {
+                    // Switching back after a denial must not restore a private cached turn.
+                    sessionHistoryCache.clear();
+                }
                 setSessionMs = Math.round(performance.now() - setSessionStart);
                 console.log('[chatTab] switchToChatSession set_chat_session', {
                     ok: response.ok,
@@ -28856,7 +28866,7 @@ async function switchToChatSession(sessionId, options = {}) {
         void loadChatSessionLinks(effectiveMetaSessionId, { force: true });
         void loadChatSessionFocus(effectiveMetaSessionId, { force: true });
 
-        if (shouldReuseCachedHistory) {
+        if (shouldReuseCachedHistory && !historyMustBeRevalidated(response)) {
             const cached = getSessionHistoryCache(sid);
             const reused = rehydrateFromCache(scrollableField, cached);
             console.log('[chatTab] switchToChatSession cache reuse', {
@@ -29418,7 +29428,10 @@ async function loadChatHistory(options = {}) {
         }
 
         const targetSessionId = normaliseHistorySessionId(requestedSessionId || activeChatSessionId);
-        const canPreserveRenderedHistory = shouldPreserveRenderedHistoryForSession(
+        // Counts and timestamps cannot attest that the audience is unchanged.
+        const revalidate = historyMustBeRevalidated(response);
+        if (revalidate) sessionHistoryCache.clear();
+        const canPreserveRenderedHistory = !revalidate && shouldPreserveRenderedHistoryForSession(
             scrollableField,
             targetSessionId
         );
@@ -29490,12 +29503,14 @@ async function loadChatHistory(options = {}) {
             const sessionMeta = sessionTabsCache.find(
                 session => String(session?.session_id || '') === String(requestedSessionId || '')
             );
-            updateSessionHistoryCache(requestedSessionId, historyMessages, {
-                message_count: sessionMeta?.message_count ?? null,
-                last_message_at: sessionMeta?.last_message_at ?? null,
-                segments: historySegmentsShown,
-                total_segments: totalHistorySegments
-            });
+            if (!revalidate) {
+                updateSessionHistoryCache(requestedSessionId, historyMessages, {
+                    message_count: sessionMeta?.message_count ?? null,
+                    last_message_at: sessionMeta?.last_message_at ?? null,
+                    segments: historySegmentsShown,
+                    total_segments: totalHistorySegments
+                });
+            }
             console.log(`Loaded ${data.history.length} historical messages across ${historySegmentsShown} segment(s)`);
             if (activeHistoryRequest && activeHistoryRequest.id === requestId) {
                 activeHistoryRequest = null;

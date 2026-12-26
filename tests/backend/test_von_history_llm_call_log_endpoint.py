@@ -5,7 +5,7 @@ def test_history_llm_call_log_returns_paged_payload(monkeypatch):
     from src.backend.server.routes.von_routes import von_bp
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#test_user",
     )
 
@@ -56,7 +56,7 @@ def test_history_llm_call_log_rejects_non_shared_turn(monkeypatch):
     from src.backend.server.routes.von_routes import von_bp
 
     monkeypatch.setattr(
-        "src.backend.security.access_control.get_effective_user_concept_id",
+        "src.backend.security.access_control.get_authenticated_user_concept_id",
         lambda: "#V#viewer",
     )
 

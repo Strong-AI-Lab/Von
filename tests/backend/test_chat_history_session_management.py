@@ -480,9 +480,12 @@ def test_implicit_session_creation_does_not_derive_name_from_first_user_message(
     writes = []
 
     class _FakeColl:
+        def find_one(self, query, projection):
+            return None
+
         def update_one(self, query, update, upsert=False):
             writes.append((query, update, upsert))
-            return types.SimpleNamespace(modified_count=1, matched_count=0)
+            return types.SimpleNamespace(modified_count=1, matched_count=0, upserted_id="new")
 
     monkeypatch.setattr(
         chat_history_service,
@@ -503,8 +506,9 @@ def test_implicit_session_creation_does_not_derive_name_from_first_user_message(
         skip_rag_indexing=True,
     )
 
-    assert len(writes) == 1
-    _, update, upsert = writes[0]
+    assert len(writes) == 2
+    assert not writes[0][2]
+    _, update, upsert = writes[1]
     assert upsert is True
     assert "session_name" not in update["$setOnInsert"]
 
@@ -696,7 +700,10 @@ def test_delete_chat_history_targets_exact_namespace_and_reads_back(monkeypatch)
     calls = {"delete": [], "find": []}
 
     def _matches(doc, query):
-        return all(doc.get(key) == value for key, value in query.items())
+        return all(
+            key not in doc if value == {"$exists": False} else doc.get(key) == value
+            for key, value in query.items()
+        )
 
     class _FakeColl:
         def delete_one(self, query):
@@ -729,14 +736,14 @@ def test_delete_chat_history_targets_exact_namespace_and_reads_back(monkeypatch)
         "deleted_count": 1,
         "canonical_absent": True,
     }
-    assert calls["delete"] == [
+    assert calls["find"] == [
         {
             "user_id": "#V#user",
             "session_id": "same-session",
             "namespace": "#V#user@org-a",
         }
     ]
-    assert calls["find"] == calls["delete"]
+    assert calls["delete"] == [{**calls["find"][0], "transcript_format": {"$exists": False}}]
     assert {doc["_id"] for doc in docs} == {"other-namespace", "legacy"}
 
 

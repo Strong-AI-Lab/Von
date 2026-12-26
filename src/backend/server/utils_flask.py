@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from flask import Flask, g, jsonify, redirect, request, url_for
+from flask import Flask, g, jsonify, redirect, render_template, request, url_for
 
 if TYPE_CHECKING:
     from .routes.von_routes import von_bp
@@ -1553,6 +1553,9 @@ def create_flask_app(
     ),
 ) -> Flask:
     """Create and configure a Flask application using dependency injection and Blueprints."""
+    from ..db.shared_store import check_startup
+
+    check_startup()
     # Use absolute paths for static and template folders based on project root
     app = Flask(
         __name__, static_folder=static_folder_path, template_folder=template_folder_path
@@ -1598,6 +1601,16 @@ def create_flask_app(
     def root_redirect():
         """Redirect root to Von interface."""
         return _build_root_redirect_response()
+
+    # The home page resolves this iframe URL even before sign-in.
+    @app.get("/settings")
+    def serve_settings_tab_route():
+        return render_template("settings_tab.html")
+
+    # Dynamic tabs preload the concept template on the ordinary home page.
+    @app.get("/concept_tab")
+    def serve_concept_tab_route():
+        return render_template("concept_tab.html")
 
     # Capture process start time once for uptime reporting
     from datetime import datetime, timezone as _tz
