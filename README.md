@@ -124,6 +124,15 @@ documentation is classified and which sources govern which questions.
 
 ### Personal library on this computer
 
+**Windows students** can [download Von](https://github.com/Strong-AI-Lab/Von/releases/latest)
+without installing Git. Start Docker Desktop with Linux containers, extract the
+**Von-x64.zip** file (arm64 for Arm), then double-click **Start Von.cmd**.
+Follow the [first-use guide](packaging/library/START.md) for other platforms,
+hardware requirements and how to stop. Data stays in your local library.
+Joining a lab and contributing to its shared knowledge are separate actions.
+
+#### Build from Git instead
+
 Use Git and Docker Engine 28 or newer with Compose v2 and BuildKit.
 Docker Desktop on macOS should use Linux containers. Older engines can
 [expose localhost ports on the local network](https://docs.docker.com/engine/network/port-publishing/).
@@ -137,6 +146,9 @@ git clone https://github.com/Strong-AI-Lab/Von.git
 cd Von
 ./local
 ```
+
+In Windows PowerShell use `.\local.cmd` instead of `./local`. The download
+and Git paths share the same volume on the same Docker engine.
 
 Choose a passphrase of 12 to 256 characters at the terminal and keep it
 in a password manager. Open [your local library](http://127.0.0.1:5172/local/login)
