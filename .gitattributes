@@ -39,3 +39,7 @@
 
 # Rebuilt from the pinned npm lockfile; preserve upstream string whitespace.
 src/frontend/web/von_interface/static/vendor/conversation-visuals/** linguist-generated linguist-vendored -whitespace
+
+local text eol=lf
+Local.Dockerfile text eol=lf
+*.sh text eol=lf
