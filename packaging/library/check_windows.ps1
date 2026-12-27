@@ -57,3 +57,10 @@ $env:ENGINE = 'linux 29.0.0 x86_64'
 $env:CACHED = 'no'
 Add-Content -LiteralPath (Join-Path $bin 'application.tar.gz') -Value 'broken'
 Invoke-LibraryTest $bundle $false 'image inspect' 'compose -p'
+
+# End on a real retry. The Actions shell propagates the last native exit code,
+# including an expected denial, even after every assertion has succeeded.
+python packaging/library/test_pack.py --windows-fixture "$bin"
+if ($LASTEXITCODE -ne 0) { throw 'Replacement fixture failed' }
+Invoke-LibraryTest $bundle $true ' build home' 'down|prune'
+Write-Host 'PASS launcher checks and recovery after replacing a damaged download'
