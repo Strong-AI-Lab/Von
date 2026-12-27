@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 import pack
+from smoke import LibraryForm
 
 
 def fixture(out):
@@ -18,6 +19,16 @@ def fixture(out):
 
 
 class Download(unittest.TestCase):
+    def test_first_save_uses_the_rendered_library_token(self):
+        form = '<input name="csrf" type="hidden" value="test-value">'
+        reordered = '<input value="test-value" name="csrf" type="hidden">'
+        self.assertEqual(LibraryForm.token(form), "test-value")
+        self.assertEqual(LibraryForm.token(form + reordered), "test-value")
+        with self.assertRaises(RuntimeError):
+            LibraryForm.token("<form></form>")
+        with self.assertRaises(RuntimeError):
+            LibraryForm.token(form + reordered.replace("test-value", "different"))
+
     def test_bundle(self):
         with tempfile.TemporaryDirectory(prefix="Library & test ") as tmp:
             out = Path(tmp)

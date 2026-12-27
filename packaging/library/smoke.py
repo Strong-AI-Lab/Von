@@ -2,16 +2,15 @@
 
 import http.cookiejar
 import os
-import pty
 import re
 import secrets
 import select
 import subprocess
 import sys
-import termios
 import time
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pack
@@ -22,7 +21,29 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+class LibraryForm(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tokens = set()
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "input" and fields.get("name") == "csrf" and fields.get("value"):
+            self.tokens.add(fields["value"])
+
+    @classmethod
+    def token(cls, html):
+        parser = cls()
+        parser.feed(html)
+        parser.close()
+        require(len(parser.tokens) == 1, "No unambiguous library form token")
+        return parser.tokens.pop()
+
+
 def start(folder, secret, first):
+    import pty
+    import termios
+
     pending = [b"New passphrase: ", b"Repeat passphrase: "] if first else []
     pid, fd = pty.fork()
     if pid == 0:
@@ -74,7 +95,7 @@ def check(base, secret, create):
     doi = "10.1234/synthetic-install-42"
     if create:
         require(doi not in html, "Unexpected previous library")
-        token = re.search(r'name="csrf" value="([^"]+)"', html)[1]
+        token = LibraryForm.token(html)
         page(
             "/von/papers",
             {"csrf": token, "action": "save", "kind": "identifier", "reference": doi},
