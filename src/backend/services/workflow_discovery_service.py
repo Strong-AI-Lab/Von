@@ -42,6 +42,7 @@ from .workflow_discovery_access_service import (
     filter_actor_accessible_workflow_ids,
 )
 from .workflow_capability_service import (
+    use_lexical_workflow_index,
     get_workflow_capability_index_runtime_state,
     resolve_workflow_capabilities_for_contract,
     search_workflow_capabilities,
@@ -2394,11 +2395,13 @@ def discover_workflows(
         )
 
     # Secondary authoritative search sources fill gaps the capability index misses.
+    # A local catalogue uses ranked text and Vontology, even for misses.
+    run_semantic = not capability_matches_sufficient and not use_lexical_workflow_index()
     semantic_budget_remaining = _remaining_search_timeout_seconds(
         started_at=start_time,
         timeout_seconds=effective_timeout_seconds,
     )
-    if not capability_matches_sufficient and semantic_budget_remaining <= 0.0:
+    if run_semantic and semantic_budget_remaining <= 0.0:
         _record_budget_exhaustion(
             "semantic_search",
             (
@@ -2407,7 +2410,7 @@ def discover_workflows(
                 f"(advisory={effective_timeout_seconds:.3f}s)."
             ),
         )
-    elif not capability_matches_sufficient and (
+    elif run_semantic and (
         semantic_budget_remaining < DISCOVERY_SECONDARY_SEARCH_ADVISORY_MARGIN_SECONDS
     ):
         _record_budget_exhaustion(
@@ -2419,7 +2422,7 @@ def discover_workflows(
                 f"advisory_margin={DISCOVERY_SECONDARY_SEARCH_ADVISORY_MARGIN_SECONDS:.3f}s)."
             ),
         )
-    if not capability_matches_sufficient:
+    if run_semantic:
         try:
             search_sources.append("semantic")
             semantic_started_at = time.perf_counter()

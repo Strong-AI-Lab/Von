@@ -1,6 +1,7 @@
 """Disposable hosted runner only. Prove that both entry points reopen one library."""
 
 import http.cookiejar
+import json
 import os
 import re
 import secrets
@@ -8,6 +9,7 @@ import select
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -90,8 +92,26 @@ def check(base, secret, create):
             return result.url, result.read().decode()
 
     require(page("/von/papers")[0] == base + "/local/login", "Anonymous access")
+    status_url = "/api/workflows/capability-index/status?nocache=1"
+    try:
+        page(status_url)
+    except urllib.error.HTTPError as exc:
+        require(exc.code == 401, "Unexpected workflow status denial")
+    else:
+        raise RuntimeError("Anonymous workflow status available")
     url, html = page("/local/login", {"password": secret.decode()})
     require(url == base + "/von/papers", "Owner login failed")
+    # The first request may start a background index build. Require a real
+    # query probe and visible entries on each path, including after restart.
+    deadline = time.monotonic() + 45
+    while True:
+        status = json.loads(page(status_url)[1])
+        if status.get("ready") and status.get("query_surface_ready"):
+            break
+        require(time.monotonic() < deadline, "Local workflow search unavailable")
+        time.sleep(1)
+    require(status.get("visible_workflow_count", 0) > 0, "Empty owner catalogue")
+    print("PASS private workflow discovery", flush=True)
     doi = "10.1234/synthetic-install-42"
     if create:
         require(doi not in html, "Unexpected previous library")

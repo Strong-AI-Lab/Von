@@ -311,6 +311,8 @@ def _build_actor_safe_workflow_capability_index_status(
             "Workflow discovery is available for workflows visible to the "
             "current actor."
         )
+        if payload.get("backend") == "lexical":
+            detail = "Local text search is available for workflows visible to you."
     elif status in {"building", "rebuilding", "warming", "timeout"}:
         summary = "Workflow capability index is still initialising."
         detail = (
@@ -355,6 +357,7 @@ def _build_actor_safe_workflow_capability_index_status(
         "status": status,
         "warning_level": warning_level,
         "workflow_discovery_available": ready,
+        "query_surface_ready": ready and bool(payload.get("query_surface_ready")),
         "user_visible_blocker": not ready,
         "user_visible_severity": "ok" if ready else "error",
         "footer_red_flag": not ready,

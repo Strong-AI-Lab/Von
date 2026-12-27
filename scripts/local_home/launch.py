@@ -269,6 +269,7 @@ def main():
             "VON_CHAT_PROMPT_DISPATCHER_ENABLE": "0",
             "VON_PREWARM_DISABLE": "1",
             "VON_RAG_STARTUP_REQUEUE": "0",
+            "VON_WORKFLOW_DISCOVERY_BACKEND": "lexical",
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHON_DOTENV_DISABLED": "1",
             **auth,

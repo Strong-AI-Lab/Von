@@ -169,6 +169,9 @@ def application():
         or (find_user_concept_by_login_email(email) or {}).get("concept_id") != actor
     ):
         raise RuntimeError("Local owner binding unavailable")
+    from .catalogue import install_research_catalogue
+
+    install_research_catalogue(db, actor)
     client = get_llm_client()
     app = create_flask_app(client.list_models, client.generate)
     if app.config["INTERNAL_MCP_GATEWAY"].enabled:

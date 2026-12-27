@@ -174,3 +174,33 @@ esac
     )
     assert (result.returncode == 0) == allowed
     assert ("compose operation" in result.stdout) == allowed
+
+
+def test_research_catalogue_upgrade_is_owner_bound_and_resumable(monkeypatch):
+    from scripts.local_home import catalogue
+
+    client = pytest.importorskip("mongomock").MongoClient()
+    db = client.local_home
+    actor = "#V#home_owner"
+    for home in (db, client.other):
+        home.local_profile.insert_one({"_id": "owner", "actor": actor})
+    attempts = []
+
+    def publish():
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise RuntimeError("Interrupted")
+        return ["#V#research_workflow"]
+
+    monkeypatch.setattr(catalogue, "publish_research_workflows", publish)
+    for home, who in [(client.other, actor), (db, "#V#other")]:
+        with pytest.raises(RuntimeError, match="verified local home owner"):
+            catalogue.install_research_catalogue(home, who)
+    assert not attempts
+    with pytest.raises(RuntimeError, match="Interrupted"):
+        catalogue.install_research_catalogue(db, actor)
+    assert catalogue.CATALOGUE not in db.local_profile.find_one()
+    catalogue.install_research_catalogue(db, actor)
+    assert db.local_profile.find_one()[catalogue.CATALOGUE] == ["#V#research_workflow"]
+    catalogue.install_research_catalogue(db, actor)
+    assert len(attempts) == 2
