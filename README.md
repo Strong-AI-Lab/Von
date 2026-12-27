@@ -157,6 +157,12 @@ off for a local save. Choose **Add PDF** to attach a paper. To check that
 your data persists, run `./local stop`, then `./local`, sign in again and
 download the same PDF. Check health with `./local status`.
 
+On first start or upgrade, the local launcher installs a small catalogue
+for paper representation, concept search and entity lookup. It ranks words
+in workflow descriptions locally without downloading an embedding model.
+You can find workflows even with the background workers off. Running one
+may still require a configured model or access to particular tools.
+
 This starts one private workspace for one owner. It creates an authenticated
 single-member MongoDB replica set, the owner identity and the file types for
 uploads in a dedicated Docker volume. The database stays inside the container.

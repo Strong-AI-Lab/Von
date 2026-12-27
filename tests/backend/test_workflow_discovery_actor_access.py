@@ -599,3 +599,22 @@ def test_turn_memo_cache_hit_fails_closed_when_visibility_authority_is_unavailab
     )
     assert COHORT_WORKFLOW_ID not in repr(second)
     assert GLOBAL_WORKFLOW_ID not in repr(second)
+
+
+def test_local_text_discovery_respects_membership_without_embeddings(
+    monkeypatch, visibility_collection
+):
+    monkeypatch.setenv("VON_WORKFLOW_DISCOVERY_BACKEND", "lexical")
+    monkeypatch.setattr(
+        capability_service,
+        "_get_workflow_capability_rag_service",
+        lambda: pytest.fail("Offline discovery contacted the embedding backend"),
+    )
+    index = _capability_index()
+    with access_control.override_current_actor("#V#synthetic_member", TRUSTED_ORG_ID):
+        matches = index.search("shared workflow routing")
+        assert {m.workflow_id for m in matches} == {COHORT_WORKFLOW_ID, GLOBAL_WORKFLOW_ID}
+    with access_control.override_current_actor("#V#synthetic_outsider", OUTSIDER_ORG_ID):
+        matches = index.search("shared workflow routing")
+        assert [m.workflow_id for m in matches] == [GLOBAL_WORKFLOW_ID]
+        assert not index.search("zyxwvut")

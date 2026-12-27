@@ -63,6 +63,11 @@ def _truthy_env_value(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on", "y"}
 
 
+def use_lexical_workflow_index() -> bool:
+    """An explicit process profile. Never disguise a failed vector index."""
+    return os.getenv("VON_WORKFLOW_DISCOVERY_BACKEND", "").strip().lower() == "lexical"
+
+
 def _is_agent_test_instance() -> bool:
     return _truthy_env_value(os.getenv("VON_AGENT_TEST_INSTANCE"))
 
@@ -795,6 +800,10 @@ class WorkflowCapabilityIndex:
         write_manifest: bool = True,
         registry: Any | None = None,
     ) -> None:
+        if use_lexical_workflow_index():
+            with self._lock:
+                self._entries = dict(pending_entries)
+            return
         rag_service = _get_workflow_capability_rag_service()
         _reset_workflow_capability_backend_namespace(rag_service)
         payload = [self._entry_to_document(entry) for entry in pending_entries.values()]
@@ -1133,9 +1142,8 @@ class WorkflowCapabilityIndex:
     ) -> int:
         """Load authoritative workflow entries into process memory only.
 
-        AgentTest uses repo-seed workflow definitions and deterministic replay
-        support. It needs the same represented capability entries, but should
-        not wake persisted vector-index loading during server startup.
+        Use the same authority checks as vector indexing. A local installation
+        still needs real Vontology registrations and their routing metadata.
         """
 
         pending_entries, diagnostics = self._entries_from_registry(registry)
@@ -1144,15 +1152,11 @@ class WorkflowCapabilityIndex:
 
         count = len(pending_entries)
         _set_workflow_capability_manifest_state(
-            status="agent_test_memory_only",
-            detail=(
-                "Loaded AgentTest workflow capability entries from the "
-                "authoritative repo-seed registry without RAG sync or persisted "
-                "namespace warm-up."
-            ),
+            status="lexical" if use_lexical_workflow_index() else "agent_test_memory_only",
+            detail="Loaded authoritative workflow capabilities without vector sync.",
         )
         logger.info(
-            "[workflow_capability_index] AgentTest loaded %d workflow entries "
+            "[workflow_capability_index] Loaded %d workflow entries "
             "in memory only (%d eager, %d lazy), skipped_non_authoritative=%d "
             "skipped_missing_authoritative_text=%d skipped_invalid_workflow_id=%d",
             count,
@@ -1378,20 +1382,22 @@ class WorkflowCapabilityIndex:
             return []
 
         entry_lookup = {entry.workflow_id: entry for entry in entries}
-        rag_service = _get_workflow_capability_rag_service()
-        retrieval_candidate_limit = (
-            _compute_workflow_capability_retrieval_candidate_limit(max_results)
-        )
-        rag_results = rag_service.query(
-            query_text=clean_query,
-            top_k=max(1, max_results),
-            namespace=WORKFLOW_CAPABILITY_NAMESPACE,
-            hybrid=True,
-            permissions_context={
-                "type": "workflow_capability",
-                "retrieval_candidate_limit": retrieval_candidate_limit,
-            },
-        )
+        rag_results = []
+        if not use_lexical_workflow_index():
+            rag_service = _get_workflow_capability_rag_service()
+            retrieval_candidate_limit = (
+                _compute_workflow_capability_retrieval_candidate_limit(max_results)
+            )
+            rag_results = rag_service.query(
+                query_text=clean_query,
+                top_k=max(1, max_results),
+                namespace=WORKFLOW_CAPABILITY_NAMESPACE,
+                hybrid=True,
+                permissions_context={
+                    "type": "workflow_capability",
+                    "retrieval_candidate_limit": retrieval_candidate_limit,
+                },
+            )
 
         scored_rows: List[Tuple[float, _CapabilityEntry, str]] = []
         seen_ids: set[str] = set()
@@ -2489,36 +2495,39 @@ def _maybe_start_workflow_capability_index_background_initialisation(
         event["skipped_reason"] = "process_cache_present"
         return event
 
-    namespace_state_raw = runtime_state.get("namespace_state")
-    namespace_state: Mapping[str, Any] | None = (
-        namespace_state_raw if isinstance(namespace_state_raw, Mapping) else None
-    )
-    if isinstance(namespace_state, Mapping) and not bool(
-        namespace_state.get("compatible", False)
-    ):
-        event["skipped_reason"] = "namespace_incompatible"
-        return event
-    if isinstance(namespace_state, Mapping) and not bool(
-        namespace_state.get("has_persisted_index", False)
-    ):
-        event["skipped_reason"] = "persisted_namespace_missing"
-        return event
-
-    event["checked"] = True
-    embedder_ready, embedder_skip_reason = (
-        _workflow_capability_runtime_embedder_ready_for_auto_rebuild(namespace_state)
-        if isinstance(namespace_state, Mapping)
-        else (False, "namespace_state_missing")
-    )
-    if not embedder_ready:
-        event["skipped_reason"] = embedder_skip_reason
-        event["detail"] = (
-            str(namespace_state.get("detail") or "").strip()
-            if isinstance(namespace_state, Mapping)
-            else ""
+    if not use_lexical_workflow_index():
+        namespace_state_raw = runtime_state.get("namespace_state")
+        namespace_state: Mapping[str, Any] | None = (
+            namespace_state_raw if isinstance(namespace_state_raw, Mapping) else None
         )
-        return event
+        if isinstance(namespace_state, Mapping) and not bool(
+            namespace_state.get("compatible", False)
+        ):
+            event["skipped_reason"] = "namespace_incompatible"
+            return event
+        if isinstance(namespace_state, Mapping) and not bool(
+            namespace_state.get("has_persisted_index", False)
+        ):
+            event["skipped_reason"] = "persisted_namespace_missing"
+            return event
 
+        event["checked"] = True
+        embedder_ready, embedder_skip_reason = (
+            _workflow_capability_runtime_embedder_ready_for_auto_rebuild(namespace_state)
+            if isinstance(namespace_state, Mapping)
+            else (False, "namespace_state_missing")
+        )
+        if not embedder_ready:
+            event["skipped_reason"] = embedder_skip_reason
+            event["detail"] = (
+                str(namespace_state.get("detail") or "").strip()
+                if isinstance(namespace_state, Mapping)
+                else ""
+            )
+            return event
+
+    else:
+        event["checked"] = True
     started = _start_background_workflow_capability_index_build(
         force_refresh=False,
         mode="background",
@@ -2612,7 +2621,7 @@ def get_workflow_capability_index_runtime_state(
             )
             return {
                 "surface": "workflow_retrieval",
-                "backend": "llamaindex",
+                "backend": "lexical" if use_lexical_workflow_index() else "llamaindex",
                 "namespace": WORKFLOW_CAPABILITY_NAMESPACE,
                 "size": int(index.size),
                 "ready": bool(
@@ -2667,19 +2676,20 @@ def get_workflow_capability_index_runtime_state(
                 "latency_sensitive": True,
             }
     namespace_state = None
-    try:
-        rag_service = _get_workflow_capability_rag_service()
-        get_namespace_runtime_state = getattr(
-            rag_service,
-            "get_namespace_runtime_state",
-            None,
-        )
-        if callable(get_namespace_runtime_state):
-            state = get_namespace_runtime_state(WORKFLOW_CAPABILITY_NAMESPACE)
-            if isinstance(state, dict):
-                namespace_state = state
-    except Exception:
-        namespace_state = None
+    if not use_lexical_workflow_index():
+        try:
+            rag_service = _get_workflow_capability_rag_service()
+            get_namespace_runtime_state = getattr(
+                rag_service,
+                "get_namespace_runtime_state",
+                None,
+            )
+            if callable(get_namespace_runtime_state):
+                state = get_namespace_runtime_state(WORKFLOW_CAPABILITY_NAMESPACE)
+                if isinstance(state, dict):
+                    namespace_state = state
+        except Exception:
+            namespace_state = None
 
     namespace_compatible = (
         bool(namespace_state.get("compatible", False))
@@ -2702,7 +2712,7 @@ def get_workflow_capability_index_runtime_state(
         )
         return {
             "surface": "workflow_retrieval",
-            "backend": "llamaindex",
+            "backend": "lexical" if use_lexical_workflow_index() else "llamaindex",
             "namespace": WORKFLOW_CAPABILITY_NAMESPACE,
             "size": int(index.size),
             "ready": bool(
@@ -3096,8 +3106,8 @@ def _perform_workflow_capability_index_build_for_generation(
             "load_from_persisted_namespace_if_current",
             None,
         )
-        agent_test_memory_only = _is_agent_test_instance()
-        if agent_test_memory_only:
+        memory_only = use_lexical_workflow_index() or _is_agent_test_instance()
+        if memory_only:
             count = index.load_entries_from_registry_without_rag_sync(
                 registry,
                 mode=mode,
@@ -3105,7 +3115,7 @@ def _perform_workflow_capability_index_build_for_generation(
         elif not force_refresh and callable(load_from_persisted):
             loaded_from_manifest = bool(load_from_persisted(registry))
 
-        if not agent_test_memory_only:
+        if not memory_only:
             if loaded_from_manifest:
                 count = index.size
             else:
@@ -3148,8 +3158,8 @@ def _perform_workflow_capability_index_build_for_generation(
             "[workflow_capability_index] %s %s completed with %d entries.",
             mode,
             (
-                "agent-test memory load"
-                if agent_test_memory_only
+                "in-memory load"
+                if memory_only
                 else "manifest load"
                 if loaded_from_manifest
                 else "build"
@@ -3417,7 +3427,7 @@ def search_workflow_capabilities(
         raise
     if results:
         return results
-    if non_blocking:
+    if non_blocking or use_lexical_workflow_index():
         return []
 
     refreshed = ensure_workflow_capability_index_populated(
@@ -3666,7 +3676,7 @@ def invalidate_workflow_capability_index(
             "reason": cleaned_reason,
         }
 
-    if reset_backend_namespace:
+    if reset_backend_namespace and not use_lexical_workflow_index():
         # Backend reset is a destructive namespace operation. Wait only for a
         # bounded interval; if an older build is stuck, publish the new
         # generation immediately and leave a generation-owned reset pending.
