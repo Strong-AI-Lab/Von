@@ -124,9 +124,10 @@ documentation is classified and which sources govern which questions.
 
 ### Personal library on this computer
 
-Use Git and a running local Docker Engine with Compose v2 and BuildKit
-on Linux or Docker Desktop with Linux containers on macOS. Start with a
-trusted checkout. The first build downloads the runtime and locked Python
+Use Git and Docker Engine 28 or newer with Compose v2 and BuildKit.
+Docker Desktop on macOS should use Linux containers. Older engines can
+[expose localhost ports on the local network](https://docs.docker.com/engine/network/port-publishing/).
+Start with a trusted checkout. The first build downloads the runtime and locked Python
 dependencies. Allow several GB of free space. MongoDB 8 needs a supported
 CPU, including AVX on x86-64. No host MongoDB, Python, model or OAuth account
 is needed for this path.

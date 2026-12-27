@@ -14,8 +14,19 @@ esac
 compose() { docker compose -p von-local --env-file /dev/null -f compose.local.yaml "$@"; }
 case "${1:-start}" in
   start|rebuild)
-    if [ "$(docker info --format '{{.OSType}}')" != linux ]; then
+    engine=$(docker info --format '{{.OSType}} {{.ServerVersion}}') || exit 1
+    if [ "${engine%% *}" != linux ]; then
         echo "Start Docker with Linux containers and retry ./local." >&2
+        exit 1
+    fi
+    # Older engines can expose even localhost-published ports on the LAN.
+    version=${engine#* }
+    major=${version%%.*}
+    case "$major" in
+        ''|*[!0-9]*) echo "Could not verify Docker Engine version." >&2; exit 1 ;;
+    esac
+    if ! [ "$major" -ge 28 ]; then
+        echo "Use Docker Engine 28 or newer for private loopback publishing." >&2
         exit 1
     fi
     echo "Private local workspace on 127.0.0.1:5172. Docker volume von-local_local-data."

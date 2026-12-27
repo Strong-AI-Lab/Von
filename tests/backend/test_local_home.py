@@ -1,11 +1,17 @@
 """Local installation gates, tested without starting services or using host data."""
 
 import json
+import os
 import secrets
+import subprocess
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from flask import Flask, session
+
+if os.name != "posix":
+    pytest.skip("The local launcher runs in Linux containers", allow_module_level=True)
 
 from scripts.local_home import launch, owner, web
 from src.backend.server.tab_routes import install_tab_routes
@@ -136,3 +142,35 @@ def test_interactive_routes_do_not_install_local_login(isolated_window_session_d
     assert not app.config["INTERNAL_MCP_GATEWAY"].enabled
     for path in ("/von/", "/settings", "/concept_tab"):
         assert client.get(path).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "engine,allowed",
+    [
+        ("linux 27.5.1", False),
+        ("linux unknown", False),
+        ("windows 28.0.1", False),
+        ("linux 28.0.0", True),
+        ("linux 29.9.2", True),
+    ],
+)
+def test_local_engine_checked_before_compose_up(tmp_path, engine, allowed):
+    docker = tmp_path / "docker"
+    docker.write_text("""#!/bin/sh
+case "$1 $2" in
+    "context inspect") echo unix:///test ;;
+    "info --format") echo "$ENGINE" ;;
+    "compose version") exit 0 ;;
+    *) echo "compose operation" ;;
+esac
+""")
+    docker.chmod(0o700)
+    result = subprocess.run(
+        ["/bin/sh", str(Path(__file__).resolve().parents[2] / "local")],
+        env={"PATH": str(tmp_path) + ":/usr/bin:/bin", "ENGINE": engine},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) == allowed
+    assert ("compose operation" in result.stdout) == allowed
