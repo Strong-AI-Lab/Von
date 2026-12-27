@@ -12,8 +12,6 @@ import threading
 import time
 import traceback
 
-from flask import abort, render_template
-
 project_root_str = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 src_root = os.path.join(project_root_str, "src")
 if src_root not in sys.path:
@@ -37,9 +35,6 @@ apply_repo_dotenv_overrides(
 _utils_flask = importlib.import_module("src.backend.server.utils_flask")
 create_flask_app = _utils_flask.create_flask_app
 build_browser_entry_url = _utils_flask.build_browser_entry_url
-get_expert_tabs_enabled = importlib.import_module(
-    "src.backend.services.feature_flags"
-).get_expert_tabs_enabled
 
 
 # Add src directory to Python path FIRST, before any backend imports
@@ -419,42 +414,9 @@ def main():
         generate_func=llm_client.generate,
     )
 
-    # ADDED: Routes for individual tab templates (modular architecture)
-    @app.route("/chat_tab")
-    def serve_chat_tab_route():
-        """Serves the chat tab template."""
-        return render_template("chat_tab.html")
+    from src.backend.server.tab_routes import install_tab_routes
 
-    @app.route("/vontology_tab")
-    def serve_vontology_tab_route():
-        """Serves the vontology tab template."""
-        if not get_expert_tabs_enabled():
-            abort(404)
-        return render_template("vontology_tab.html")
-
-    @app.route("/import_export_tab")
-    def serve_import_export_tab_route():
-        """Serves the import/export tab template."""
-        if not get_expert_tabs_enabled():
-            abort(404)
-        return render_template("import_export_tab.html")
-
-    @app.route("/entity_tab")
-    def serve_entity_tab_route():
-        """Serves the entity tab template."""
-        return render_template("entity_tab.html")
-
-    @app.route("/annotation_tab")
-    def serve_annotation_tab_route():
-        """Serves the annotation demo tab template."""
-        if not get_expert_tabs_enabled():
-            abort(404)
-        return render_template("annotation_tab.html")
-
-    @app.route("/settings_tab")
-    def serve_settings_tab_content_route():
-        """Serves the settings tab content for AJAX loading."""
-        return render_template("settings_tab.html")
+    install_tab_routes(app)
 
     # Initialize Flask app and other configurations as before
     # app = Flask(__name__, static_folder='../../frontend/web/von_interface/static', template_folder='../../frontend/web/von_interface/templates')

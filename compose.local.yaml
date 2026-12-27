@@ -1,0 +1,24 @@
+name: von-local
+services:
+  home:
+    build:
+      context: .
+      dockerfile: Local.Dockerfile
+    init: true
+    ports:
+      - "127.0.0.1:5172:5172"
+    volumes:
+      - local-data:/state
+    tmpfs:
+      - /run/local-home
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 70s
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5172/local/ready',timeout=3).close()"]
+      interval: 5s
+      retries: 6
+      start_period: 120s
+volumes:
+  local-data:

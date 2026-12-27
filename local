@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if ! docker compose version >/dev/null 2>&1; then
+    echo "Install Docker with Compose v2, then run ./local again." >&2
+    exit 1
+fi
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+if [ -z "${DOCKER_CONTEXT:-}" ]; then endpoint=${DOCKER_HOST:-$endpoint}; fi
+case "$endpoint" in
+    unix://*) ;;
+    *) echo "Choose a local Docker socket before running ./local." >&2; exit 1 ;;
+esac
+compose() { docker compose -p von-local --env-file /dev/null -f compose.local.yaml "$@"; }
+case "${1:-start}" in
+  start|rebuild)
+    if [ "$(docker info --format '{{.OSType}}')" != linux ]; then
+        echo "Start Docker with Linux containers and retry ./local." >&2
+        exit 1
+    fi
+    echo "Private local workspace on 127.0.0.1:5172. Docker volume von-local_local-data."
+    echo "First build downloads several GB. Setup creates the owner, database and file types for private uploads."
+    if [ "${1:-start}" = rebuild ]; then compose build home; fi
+    if ! compose up -d --wait home; then
+        compose logs --tail 12 home >&2
+        echo 'Check Docker, storage, CPU support and port 5172. Keep your volume and retry ./local.' >&2
+        exit 1
+    fi
+    compose exec home /app/.venv/bin/python -m scripts.local_home.owner
+    echo 'Open http://127.0.0.1:5172/local/login'
+    ;;
+  stop) compose stop home ;;
+  status) compose ps -a ;;
+  *) echo 'Usage: ./local [start|status|stop|rebuild]' >&2; exit 2 ;;
+esac
