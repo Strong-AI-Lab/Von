@@ -1,0 +1,12 @@
+**
+!pyproject.toml
+!pdm.lock
+!src/
+!src/**/*
+!scripts/
+!scripts/**/*.py
+**/__pycache__
+**/.env*
+**/*.key
+**/*.pem
+**/.git

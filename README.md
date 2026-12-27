@@ -22,6 +22,8 @@ The governing design rule is simple:
 > formal machinery only when the capability or the evidence shows why it is
 > needed.
 
+[Start a local library](#personal-library-on-this-computer)
+
 ## What Von is — and is not
 
 Von is not merely an ontology browser, and it is not an LLM hidden behind an
@@ -119,6 +121,57 @@ documents. [`docs/design_index.md`](docs/design_index.md) explains how the
 documentation is classified and which sources govern which questions.
 
 ## Quick start
+
+### Personal library on this computer
+
+Use Git and Docker Engine 28 or newer with Compose v2 and BuildKit.
+Docker Desktop on macOS should use Linux containers. Older engines can
+[expose localhost ports on the local network](https://docs.docker.com/engine/network/port-publishing/).
+Start with a trusted checkout. The first build downloads the runtime and locked Python
+dependencies. Allow several GB of free space. MongoDB 8 needs a supported
+CPU, including AVX on x86-64. No host MongoDB, Python, model or OAuth account
+is needed for this path.
+
+```sh
+git clone https://github.com/Strong-AI-Lab/Von.git
+cd Von
+./local
+```
+
+Choose a passphrase of 12 to 256 characters at the terminal and keep it
+in a password manager. Open [your local library](http://127.0.0.1:5172/local/login)
+and sign in. Try **Save privately** with a DOI or citation. Leave Crossref
+off for a local save. Choose **Add PDF** to attach a paper. To check that
+your data persists, run `./local stop`, then `./local`, sign in again and
+download the same PDF. Check health with `./local status`.
+
+This starts one private workspace for one owner. It creates an authenticated
+single-member MongoDB replica set, the owner identity and the file types for
+uploads in a dedicated Docker volume. The database stays inside the container.
+Only the web port is published on IPv4 loopback. Use the printed URL exactly.
+Each restart invalidates old browser sessions. Session keys are generated
+locally.
+
+- Use a trusted personal computer with disk encryption. Docker administrators
+  can read this volume. Keep other local services and containers trusted.
+  Do not forward the port or expose it through a proxy.
+- The launcher ignores the checkout's `.env`. It leaves existing databases
+  alone. Chat inference, OCR services, background workers and shared
+  organisation connections are outside this quick start. Optional Crossref
+  lookup sends the DOI to Crossref.
+- If setup is interrupted, rerun `./local`. Check for a busy port, disk
+  space and Docker health first. An incomplete or mismatched storage pair
+  needs inspection. Preserve the volume and avoid destructive reset commands.
+- Before upgrading, stop the service and back up the entire
+  `von-local_local-data` volume securely, including its keys and owner
+  hash. All checkouts under the same Docker daemon use this named workspace.
+  Use `./local rebuild` after changing revisions. For rollback restore the
+  matching stopped volume backup and revision together. There is no
+  passphrase recovery service or automatic migration to shared storage.
+
+### Developer or managed installation
+
+The remaining instructions cover separate host services.
 
 ### Requirements
 
